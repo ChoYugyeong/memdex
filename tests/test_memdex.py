@@ -327,7 +327,9 @@ class McpTests(Base):
         self.assertEqual(init["result"]["protocolVersion"], "2025-03-26")
         self.assertTrue(s.agent.startswith("codex@"))
         self.assertIsNone(handle(s, tools, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
-        listed = handle(s, tools, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"MEMDEX_TOOLS": "code"}):
+            listed = handle(s, tools, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertIn("file_summary", [t["name"] for t in listed])
         called = handle(s, tools, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                                    "params": {"name": "remember", "arguments": {"kind": "bogus", "title": "x"}}})

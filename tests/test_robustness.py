@@ -212,10 +212,15 @@ class MCPProtocolTests(Base):
         self.assertEqual(resp["result"]["serverInfo"]["name"], "memdex")
         self.assertEqual(self.session.agent_name, "claude")
 
-    def test_tools_list_lists_every_tool(self):
-        resp = mcp.handle(self.session, self.tools, {"method": "tools/list", "id": 1})
-        self.assertEqual(len(resp["result"]["tools"]), 15)
+    def test_tools_list_lists_the_core_by_default_and_every_tool_on_request(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"MEMDEX_TOOLS": ""}):
+            resp = mcp.handle(self.session, self.tools, {"method": "tools/list", "id": 1})
+        self.assertEqual(len(resp["result"]["tools"]), 10)
         self.assertIn("session_routes", {t["name"] for t in resp["result"]["tools"]})
+        with mock.patch.dict(os.environ, {"MEMDEX_TOOLS": "all"}):
+            resp = mcp.handle(self.session, self.tools, {"method": "tools/list", "id": 1})
+        self.assertEqual(len(resp["result"]["tools"]), 15)
 
     def test_artifacts_list_and_read_round_trip(self):
         self.session.store.add_note(self.session.project, "decision", "lock files", "claim first",
