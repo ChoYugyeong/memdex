@@ -14,15 +14,17 @@ import time
 
 from . import review, review_providers as providers
 from . import studio_participants as participants
-from . import studio_models
+from . import studio_credentials, studio_models, studio_variants, studio_workspace
 from .studio_models import MODELS
 from .board import read_db
 from .store import STUDIO_OPERATOR, Store
 
 STALE_AFTER = review.TIMEOUT + 120
+FILE_EDIT_TIMEOUT = 300
 SYSTEM = ("You are replying to the user in a shared Memdex project conversation. "
           "Use the user's language and answer the latest user message using the supplied earlier turns. "
-          "You have only these messages. No tools are available.")
+          "If you need project code that is not included, ask the user to choose Project files "
+          "in the Studio chat composer and send the request with a file.")
 
 
 def directory(custom=None):
@@ -73,10 +75,11 @@ def start(store, mid, number, model=None):
                              ("Could not start the bundled model worker.", *args, number))
 
 
-def _status(row):
+def _status(row, file_request=False):
     state = row["state"]
     error = row["error"]
-    if state in ("queued", "running") and time.time() - row["started"] > STALE_AFTER:
+    limit = STALE_AFTER + FILE_EDIT_TIMEOUT if file_request else STALE_AFTER
+    if state in ("queued", "running") and time.time() - row["started"] > limit:
         state, error = "interrupted", "Studio did not receive a completion receipt."
     return dict(state=state, attempt=row["attempt"], error=error)
 
@@ -85,6 +88,7 @@ def annotate(path, messages):
     with read_db(path) as db:
         if db is None:
             return
+        studio_workspace.annotate(db, messages)
         for group, table in ((False, "studio_model_attempts"), (True, "studio_group_attempts")):
             requests = [m for m in messages if (len(participants.targets(m["to"])) > 1 if group else participants.model_id(m["to"]))]
             if not requests or not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
@@ -98,9 +102,9 @@ def annotate(path, messages):
                 for row in db.execute(sql, list(chunk)):
                     message = chunk[row["request"]]
                     if group:
-                        message.setdefault("modelStatuses", {})[row["model"]] = _status(row)
+                        message.setdefault("modelStatuses", {})[row["model"]] = _status(row, bool(message.get("fileName")))
                     else:
-                        message["auto"] = _status(row)
+                        message["auto"] = _status(row, bool(message.get("fileName")))
 
 
 def retry(path, project, body):
@@ -123,7 +127,7 @@ def retry(path, project, body):
                 raise ValueError("Unknown model request.")
             if row["attempt"] > number:
                 return {"id": mid, "attempt": row["attempt"]}
-            status = _status(row)
+            status = _status(row, studio_workspace.request(db, mid) is not None)
             if status["state"] not in ("failed", "interrupted"):
                 raise ValueError("Only a failed or interrupted request can be retried.")
             if status["state"] == "interrupted":
@@ -187,21 +191,43 @@ def _ensure_ollama():
     raise ValueError("The installed Ollama service could not start on localhost:11434.")
 
 
-def run_model(address, payload, config=None):
+def run_model(address, payload, config=None, system=SYSTEM):
     provider = config["provider"] if config else address[6:]
     model = config["model"] if config else MODELS[address]
+    if provider == "qwen" and model.startswith(studio_models.QWEN_CODE_PREFIX):
+        provider, model = "qwen-code", model[len(studio_models.QWEN_CODE_PREFIX):]
     if provider in ("ollama", "qwen"):
         _ensure_ollama()
-        return providers.run_ollama(payload, model, SYSTEM, review.TIMEOUT)
-    if provider == "compatible":
-        return studio_models.run_compatible(config, payload, SYSTEM, review.TIMEOUT)
+        if system in (studio_workspace.FIND_SYSTEM, studio_workspace.PROJECT_SYSTEM):
+            schema = {"type":"object", "properties":{"path":{"type":"string","enum":json.loads(payload)["paths"]}},
+                      "required":["path"]}
+            if system == studio_workspace.PROJECT_SYSTEM:
+                schema["properties"]["related"] = {"type":"array","maxItems":2,"items":{"type":"string"}}
+            return providers.run_ollama(payload, model, system, review.TIMEOUT, output_format=schema)
+        if system == studio_workspace.EDIT_SYSTEM:
+            return providers.run_ollama(payload, model, system, review.TIMEOUT, output_format=studio_workspace.EDIT_FORMAT)
+        return providers.run_ollama(payload, model, system, review.TIMEOUT)
+    if provider in studio_models.API_PROVIDERS:
+        return studio_models.run_compatible(config, payload, system, review.TIMEOUT)
     with tempfile.TemporaryDirectory(prefix="memdex-studio-chat-") as folder:
+        if provider == "qwen-code":
+            timeout = FILE_EDIT_TIMEOUT if system == studio_workspace.EDIT_SYSTEM else review.TIMEOUT
+            return studio_models.run_qwen_code(folder, payload, model, system, timeout)
+        if provider == "antigravity":
+            timeout = FILE_EDIT_TIMEOUT if system == studio_workspace.EDIT_SYSTEM else review.TIMEOUT
+            return studio_models.run_antigravity(folder, payload, model, system, timeout)
+        if provider == "gemini":
+            timeout = FILE_EDIT_TIMEOUT if system == studio_workspace.EDIT_SYSTEM else review.TIMEOUT
+            return studio_models.run_gemini(folder, payload, model, system, timeout)
         if provider == "codex":
-            return studio_models.run_codex(folder, payload, model if config else None, SYSTEM, review.TIMEOUT)
+            return studio_models.run_codex(folder, payload, model if config else None, system, review.TIMEOUT)
         if provider == "claude":
-            return review.run_claude(folder, payload, system=SYSTEM, model=model if config else "sonnet")
+            return review.run_claude(folder, payload, system=system, model=model if config else "sonnet")
         if provider == "deepseek":
-            return providers.run_deepseek(folder, payload, model, SYSTEM, review.TIMEOUT)
+            # preview.11 saved the short Pro ID in conversations and request snapshots.
+            if model == "deepseek-pro":
+                model = studio_models.DEEPSEEK_PRO
+            return providers.run_deepseek(folder, payload, model, system, review.TIMEOUT)
     raise ValueError("Unsupported Studio model connection.")
 
 
@@ -216,15 +242,31 @@ def worker(path, mid, number, model=None):
         if not claimed:
             return
         msg = db.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
+        proposal = None
         try:
             recipient = model or msg["recipient"]
             if msg["sender"] != STUDIO_OPERATOR or recipient not in participants.targets(msg["recipient"]):
                 raise ValueError("Invalid Studio model address.")
             payload = _payload(db, msg)
+            config = None
             if studio_models.custom_id(recipient):
                 config = studio_models.entries(db, msg["project"]).get(recipient)
                 if config is None:
                     raise ValueError("Custom model is unavailable in this project.")
+                if config["provider"] in studio_models.API_PROVIDERS:
+                    config = studio_credentials.for_request(db, msg["project"], config)
+            variant = studio_variants.requested_model(db, mid, recipient)
+            if variant:
+                config = dict(config or {"provider":recipient[6:]}, model=variant)
+            attachment = studio_workspace.request(db, mid)
+            if attachment:
+                provider = config["provider"] if config else recipient[6:]
+                local = provider == "ollama" or (provider == "qwen" and not (variant or "").startswith(studio_models.QWEN_CODE_PREFIX))
+                result, proposal = studio_workspace.prepare(db, msg, attachment, payload,
+                    lambda prompt, system: run_model(recipient, prompt, config, system),
+                    input_budget=providers.OLLAMA_INPUT_BYTES if local else 40000)
+                state = "completed"
+            elif config:
                 state, result = run_model(recipient, payload, config)
             else:
                 state, result = run_model(recipient, payload)
@@ -242,6 +284,8 @@ def worker(path, mid, number, model=None):
                                    "VALUES(?,?,?,?,?,?,?)", (msg["project"], recipient, msg["sender_route"],
                                    msg["sender_route"], result, time.time(), mid)).lastrowid
                 db.execute(f"UPDATE {table} SET reply=? WHERE {where} AND attempt=?", (reply, *args, number))
+                if proposal:
+                    studio_workspace.save_proposal(db, reply, mid, proposal)
 
 
 if __name__ == "__main__":

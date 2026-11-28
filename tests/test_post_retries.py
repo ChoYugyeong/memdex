@@ -83,13 +83,18 @@ class PostRetryTests(unittest.TestCase):
         self.assertEqual(self.db.db.execute("SELECT count(*) FROM messages").fetchone()[0], 5)
 
     def test_concurrent_connections_queue_one_message(self):
-        senders = [self.chat("first", self.open_store()) for _ in range(2)]
         gate = threading.Barrier(2)
-        def send(chat):
-            gate.wait(timeout=10)
-            return chat.post("one operation", to=self.b.route, request_key="concurrent")
+        target = self.b.route
+        def send(_):
+            store = Store(self.file)
+            try:
+                chat = self.chat("first", store)
+                gate.wait(timeout=10)
+                return chat.post("one operation", to=target, request_key="concurrent")
+            finally:
+                store.close()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            receipts = list(pool.map(send, senders))
+            receipts = list(pool.map(send, range(2)))
         self.assertEqual(receipts[0], receipts[1])
         self.assertEqual(self.db.db.execute("SELECT count(*) FROM messages").fetchone()[0], 1)
 

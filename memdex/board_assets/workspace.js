@@ -90,7 +90,8 @@ let more = false, paging = false, paused = false, status = "loading", lastState 
 let threadRequest = 0, refreshing = false, findEarlier = false;
 const folded = new Set();
 let studioNewChat = false;
-const directModels = {"model:claude":"Claude", "model:codex":"Codex", "model:qwen":"Qwen", "model:deepseek":"DeepSeek"};
+let studioModelTab = "";
+const directModels = {"model:claude":"Claude", "model:codex":"Codex", "model:qwen":"Qwen", "model:deepseek":"DeepSeek", "model:gemini":"Gemini", "model:antigravity":"Antigravity"};
 
 function modelName(key) { return Object.hasOwn(directModels,key) ? directModels[key] : Object.hasOwn(data.customModels || {},key) ? data.customModels[key] : null; }
 function modelTargets(key) {
@@ -204,6 +205,7 @@ function presence() {
 }
 function feed() {
   let title = t("all"), details = "", taskIds;
+  if (studioModelTab) title = modelName(studioModelTab) || title;
   if (scope.type === "chat") {
     const chat = session(scope.key);
     title = agent(scope.key);
@@ -226,7 +228,16 @@ function feed() {
   }
   el("scope").textContent = title; el("scope-info").textContent = details; el("scope-info").hidden = !details;
   const query = el("search").value.trim().toLowerCase();
+  const matchedRoots = new Set();
+  if (studioModelTab) {
+    for (const m of history.values()) {
+      const root = m.chatRoot || m.id;
+      if (m.from === studioModelTab || modelTargets(m.to).includes(studioModelTab) ||
+          data.participants?.[root]?.includes(studioModelTab)) matchedRoots.add(root);
+    }
+  }
   let messages = [...history.values()].filter(m => {
+    if (studioModelTab && !matchedRoots.has(m.chatRoot || m.id)) return false;
     if (scope.type === "chat" && m.from !== scope.key && m.to !== scope.key) return false;
     if (taskIds && !taskIds.has(m.task)) return false;
     return !query || [m.body, m.subject || "", "#"+m.id, m.chatRoot ? "#"+m.chatRoot : "", identity(m.from), identity(m.to)].join(" ").toLowerCase().includes(query);
@@ -238,21 +249,39 @@ function feed() {
     const groups = new Map();
     for (const m of messages) if (!groups.has(groupId(m))) groups.set(groupId(m),m);
     messages = [...groups.values()];
+    if (window.studioChatFilter) messages = messages.filter(m => window.studioChatFilter(groupId(m)));
   }
   // A search can hide the current chat. Only an explicit choice changes its reply destination.
   const needsSelection = isStudio ? selected===null : !messages.some(m=>m.id===selected);
   if (!studioNewChat && needsSelection) choose(messages[0]?.id ?? null);
-  findEarlier = (scope.type !== "all" || Boolean(query)) && !messages.length && more;
+  findEarlier = (scope.type !== "all" || Boolean(query) || Boolean(studioModelTab)) && !messages.length && more;
   const items = messages.map(m => {
-    const item = button("message", "msg-"+(isStudio ? groupId(m) : m.id), m.id === selected || (isStudio && groupId(m)===selectedGroup), () => {
+    const gid = isStudio ? groupId(m) : m.id;
+    const item = button("message", "msg-"+gid, m.id === selected || (isStudio && gid===selectedGroup), () => {
       studioNewChat=false;choose(m.id); pane("reader"); render();
       if (isStudio) document.dispatchEvent(new CustomEvent("studio-open-chat",{detail:m}));
     });
+    if (isStudio) {
+      item.draggable = true;
+      item.dataset.chatRoot = String(gid);
+      if (window.studioChatUnread?.(gid)) item.classList.add("has-unread");
+    }
     const line = node("span","line");
     line.append(node("span","pair",agent(m.from)+" → "+agent(m.to)),node("time","meta",date(m.time)));
     if (isStudio) {
+      line.firstChild.textContent = (data.participants?.[gid] || modelTargets(m.to)).map(modelName).filter(Boolean).join(" · ") || agent(m.from);
       item.append(node("strong","chat-subject",m.subject || m.body),line);
-      if (m.reply) item.append(node("span","preview",m.body));
+      if(m.collaboration || m.collaborationStep) item.append(node("span","chat-mode-tag",m.collaboration ? (window.studioCollaboration?.modeName(m.collaboration.mode) || m.collaboration.mode) : (window.studioCollaboration?.stageName(m.collaborationStep.stage) || m.collaborationStep.stage)));
+      if (m.reply) {
+        const preview=m.body.replace(/^#{1,6}\s+/gm,"").replace(/\*\*|\x60{1,3}/g,"").replace(/\s+/g," ").trim();
+        item.append(node("span","preview",preview));
+      }
+      const badges = window.studioChatBadges?.(gid) || [];
+      if (badges.length) {
+        const bRow = node("span", "chat-folder-tags");
+        for (const tag of badges) bRow.append(node("span", "tag chat-folder-tag", tag));
+        item.append(bRow);
+      }
     } else item.append(line, node("span","preview",m.body), node("span","small","#"+m.id));
     if (m.task) item.append(node("span","tag",t("task")+" #"+m.task));
     if (m.reply && !isStudio) item.append(node("span","tag","↳ #"+m.reply));
@@ -263,21 +292,280 @@ function feed() {
   el("older").hidden = !more; el("older").disabled = paging;
   if (findEarlier && !paging && !el("message-workspace").hidden) void loadOlder();
 }
+function copyText(text, btn) {
+  if (!navigator.clipboard?.writeText) return;
+  const orig = btn.textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = korean ? "복사됨 ✓" : "Copied ✓";
+    btn.dataset.copied = "true";
+    setTimeout(() => { btn.textContent = orig; delete btn.dataset.copied; }, 1400);
+  }).catch(() => {});
+}
+function renderInline(target, line) {
+  const tokens = line.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+  for (const part of tokens) {
+    if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+      target.append(node("code", "md-inline", part.slice(1, -1)));
+    } else if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) {
+      target.append(node("strong", "", part.slice(2, -2)));
+    } else if (part) {
+      target.append(document.createTextNode(part));
+    }
+  }
+}
+function renderRichBody(value) {
+  const wrap = node("div", "md-body");
+  let para = [], list = null, listTag = "", code = null, codeLang = "";
+  function flushPara() {
+    if (!para.length) return;
+    const p = node("p", "md-p");
+    para.forEach((line, idx) => { if (idx) p.append(document.createElement("br")); renderInline(p, line); });
+    wrap.append(p); para = [];
+  }
+  function flushList() { if (list) { wrap.append(list); list = null; listTag = ""; } }
+  function flushCode() {
+    if (code === null) return;
+    const card = node("div", "code-card"), head = node("div", "code-head");
+    const lang = node("span", "code-lang", codeLang || "text");
+    const copy = node("button", "code-copy", korean ? "복사" : "Copy");
+    copy.type = "button";
+    const snippet = code.join("\n");
+    copy.onclick = () => copyText(snippet, copy);
+    head.append(lang, copy);
+    const pre = node("pre", "code-pre"), codeEl = node("code", "", snippet);
+    pre.append(codeEl); card.append(head, pre); wrap.append(card);
+    code = null; codeLang = "";
+  }
+  for (const line of String(value || "").split(/\r?\n/)) {
+    const fence = line.match(/^\s*```([\w.+-]*)\s*$/);
+    if (fence) {
+      if (code === null) { flushPara(); flushList(); code = []; codeLang = fence[1] || ""; }
+      else flushCode();
+      continue;
+    }
+    if (code !== null) { code.push(line); continue; }
+    if (!line.trim()) { flushPara(); flushList(); continue; }
+    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      flushPara(); flushList();
+      const h = node("h4", "md-h md-h" + heading[1].length);
+      renderInline(h, heading[2]); wrap.append(h); continue;
+    }
+    const quote = line.match(/^>\s?(.*)$/);
+    if (quote) {
+      flushPara(); flushList();
+      const bq = node("blockquote", "md-quote");
+      renderInline(bq, quote[1]); wrap.append(bq); continue;
+    }
+    const ul = line.match(/^\s*[-*•]\s+(.+)$/), ol = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (ul || ol) {
+      flushPara();
+      const tag = ul ? "ul" : "ol";
+      if (!list || listTag !== tag) { flushList(); list = node(tag, "md-list"); listTag = tag; }
+      const li = node("li"); renderInline(li, (ul || ol)[1]); list.append(li); continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushCode(); flushPara(); flushList();
+  return wrap;
+}
+function renderDiff(diffText) {
+  const box = node("div", "diff-view");
+  for (const line of String(diffText || "").split(/\r?\n/)) {
+    let cls = "diff-ctx";
+    if (line.startsWith("+++") || line.startsWith("---")) cls = "diff-meta";
+    else if (line.startsWith("@@")) cls = "diff-hunk";
+    else if (line.startsWith("+")) cls = "diff-add";
+    else if (line.startsWith("-")) cls = "diff-del";
+    box.append(node("div", "diff-line " + cls, line || " "));
+  }
+  return box;
+}
+function vendorOf(key) {
+  const raw = (session(key)?.agent || modelName(key) || key || "").toLowerCase();
+  if (raw === "studio-user") return "user";
+  if (raw.includes("antigravity") || raw.includes("agy") || raw.includes("neon")) return "antigravity";
+  if (raw.includes("gemini")) return "gemini";
+  if (raw.includes("claude")) return "claude";
+  if (raw.includes("codex") || raw.includes("gpt")) return "codex";
+  if (raw.includes("deepseek") || raw.includes("dsh")) return "deepseek";
+  if (raw.includes("qwen")) return "qwen";
+  return "other";
+}
+function renderWelcome() {
+  const card = node("div", "welcome-card");
+  card.append(
+    node("h2", "welcome-title", korean ? "새 AI 프로젝트 대화" : "Start a project conversation"),
+    node("p", "welcome-sub", korean
+      ? "작업에 맞는 방식을 고르고 질문하세요. 참여 AI와 역할은 입력창에서 바꿀 수 있어요."
+      : "Choose a way to work, then write your request. Set participants and roles in the composer.")
+  );
+  const grid = node("div", "starter-grid");
+  const starters = [
+    {
+      title: korean ? "일반 대화" : "Direct conversation",
+      desc: korean ? "간단한 질문이나 파일 검토 · 선택한 AI가 한 번씩 답변" : "A question or file review · one answer per selected AI",
+      mode: "direct",
+      file: ":auto",
+      text: korean ? "이 작업과 관련된 핵심 파일의 정확성, 잠재적 버그, 엣지케이스와 구체적인 수정안을 리뷰해 주세요." : "Review the relevant project file for correctness, edge cases, and concrete fixes.",
+    },
+    {
+      title: korean ? "감독·분담" : "Supervisor & teammates",
+      desc: korean ? "여러 작업을 나눌 때 · 계획 → 분담 작업 → 최종 정리" : "Split a problem · plan, work, integrate",
+      mode: "supervisor",
+      text: korean ? "다음 목표를 작업으로 나누고 각 담당자의 결과와 남은 확인 사항을 정리해 주세요.\n목표: " : "Break this goal into assignments and integrate the results and remaining checks.\nGoal: ",
+    },
+    {
+      title: korean ? "동등 회의" : "Equal-peer roundtable",
+      desc: korean ? "방향을 정할 때 · 독립 의견 → 상호 검토 → 합의와 이견 기록" : "Compare options · opinions, discussion, agreement and dissent",
+      mode: "roundtable",
+      text: korean ? "다음 주제에 각자 의견을 내고 서로 검토한 뒤, 합의한 점과 다른 의견을 함께 정리해 주세요.\n주제: " : "Give independent views, review each other, then record agreement and dissent.\nTopic: ",
+    },
+    {
+      title: korean ? "작성·검토" : "Draft & review",
+      desc: korean ? "결과를 다듬을 때 · 초안 → 동료 검토 → 수정 결과" : "Refine a deliverable · draft, peer review, revision",
+      mode: "review",
+      text: korean ? "다음 요구에 맞는 초안을 만들고 검토 의견을 반영해 한 번 수정해 주세요.\n요구 사항: " : "Draft a response to these requirements, review it, and revise once.\nRequirements: ",
+    },
+  ];
+  for (const s of starters) {
+    const b = node("button", "starter-btn"); b.type = "button";
+    b.append(node("strong", "starter-title", s.title), node("span", "starter-desc", s.desc));
+    b.onclick = () => document.dispatchEvent(new CustomEvent("studio-starter-prompt", { detail: s }));
+    grid.append(b);
+  }
+  const tips = node("div", "welcome-tips");
+  for (const [k, labelText, evt] of [
+    ["@", korean ? "파일 첨부" : "Attach file", "studio-cmd-attach-file"],
+    ["/", korean ? "프롬프트 템플릿" : "Templates", "studio-cmd-slash-menu"],
+    ["Ctrl+M", korean ? "세부 모델" : "Model details", "studio-cmd-model-details"],
+    ["Ctrl+K", korean ? "명령 팔레트" : "Command Palette", "studio-open-palette"],
+    ["Ctrl+Shift+S", korean ? "스킬 레지스트리" : "Skills Registry", "studio-open-skills"],
+  ]) {
+    const pill = node("button", "welcome-tip");
+    pill.type = "button";
+    pill.append(node("kbd", "", k), document.createTextNode(" " + labelText));
+    pill.onclick = () => document.dispatchEvent(new Event(evt));
+    tips.append(pill);
+  }
+  card.append(grid, tips);
+  return card;
+}
+function conversationOrder(messages) {
+  if(!window.memdexStudio)return messages;
+  const byId=new Map(messages.map(m=>[m.id,m])),groups=new Map();
+  const human=m=>m?.from==="studio-user" || session(m?.from)?.agent==="studio-user";
+  for(const m of messages){
+    let owner=m,seen=new Set();
+    while(!human(owner) && owner.reply && byId.has(owner.reply) && !seen.has(owner.id)) {seen.add(owner.id);owner=byId.get(owner.reply);}
+    const key=human(owner)?owner.id:m.id;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(m);
+  }
+  return [...groups].sort(([a],[b])=>a-b).flatMap(([,rows])=>rows.sort((a,b)=>a.id-b.id));
+}
 function reader() {
   el("thread-count").textContent = thread.length || "";
-  if (!thread.length) {el("reader").replaceChildren(node("p","empty",studioNewChat ?
-    (korean ? "메시지를 보내면 여기에 대화가 표시돼요." : "Send a message to start this chat.") : t(threadStatus))); return;}
+  if(window.memdexStudio){
+    const subject=thread[0]?.subject || thread[0]?.body || "";
+    const heading=el("reader-heading");
+    heading.textContent=subject.replace(/\s+/g," ").slice(0,160) || t("thread");
+    heading.title=heading.textContent;
+  }
+  if (!thread.length) {
+    if (window.memdexStudio && (studioNewChat || !history.size) && !new URL(location.href).searchParams.has("history")) {
+      el("reader").replaceChildren(renderWelcome());
+      return;
+    }
+    el("reader").replaceChildren(node("p","empty",studioNewChat ?
+      (korean ? "메시지를 보내면 여기에 대화가 표시돼요." : "Send a message to start this chat.") : t(threadStatus)));
+    return;
+  }
   const openContext = new Set([...el("reader").querySelectorAll("details[open]")].map(d => d.dataset.id));
   const root = thread[0];
-  const items = [node("h2","thread-title",agent(root.from)+" → "+agent(root.to))];
-  for (const m of thread) {
+  const isStudio = Boolean(window.memdexStudio);
+  const title = isStudio ? (root.subject || root.body).replace(/\s+/g," ").slice(0,180) : agent(root.from)+" → "+agent(root.to);
+  const items = isStudio ? [] : [node("h2","thread-title",title)];
+  let turnNumber=0;
+  for (const m of conversationOrder(thread)) {
     const entry = node("article","entry"+(m.id === selected ? " selected" : ""));
     entry.id = "entry-"+m.id;
-    entry.append(node("div","small","#"+m.id+" · "+date(m.time,true)+(m.reply ? " · "+t("reply")+" #"+m.reply : "")),
-                 node("h3","",identity(m.from)+" → "+identity(m.to)), node("pre","",m.body));
+    const isHuman = m.from === "studio-user" || session(m.from)?.agent === "studio-user";
+    if(isHuman && isStudio){
+      turnNumber++;
+      entry.dataset.turn=String(turnNumber);
+      entry.append(node("div","turn-label",(korean?"요청 ":"Request ")+turnNumber));
+    }
+    const step=m.collaborationStep;
+    if(step){entry.dataset.stage=step.stage;entry.dataset.request=String(step.request);}
+    entry.dataset.role = isHuman ? "user" : "assistant";
+    entry.dataset.vendor = vendorOf(m.from);
+    const metaBar = node("div","entry-meta");
+    const whoGroup = node("div","entry-who");
+    const badge = node("span","vendor-badge",isHuman ? (korean ? "나" : "You") : agent(m.from));
+    badge.dataset.vendor = entry.dataset.vendor;
+    whoGroup.append(badge);
+    if(step)whoGroup.append(node("span","entry-phase",`${step.position+1}. ${window.studioCollaboration?.stageName(step.stage) || step.stage}`));
+    else if(!isStudio)whoGroup.append(node("span","entry-target","→ " + agent(m.to)));
+    const stamp=node("time","small",date(m.time,true));
+    stamp.title="#"+m.id+(m.reply ? " · "+t("reply")+" #"+m.reply : "");whoGroup.append(stamp);
+    const actGroup = node("div","entry-actions");
+    if (window.memdexStudio && !new URL(location.href).searchParams.has("history")) {
+      const quoteBtn = node("button","entry-copy",korean ? "인용" : "Quote");
+      quoteBtn.type = "button"; quoteBtn.title = korean ? "입력창에 인용" : "Quote in composer";
+      quoteBtn.onclick = () => document.dispatchEvent(new CustomEvent("studio-cmd-quote",{detail:m.body}));
+      actGroup.append(quoteBtn);
+    }
+    const copyMsg = node("button","entry-copy",korean ? "복사" : "Copy");
+    copyMsg.type = "button"; copyMsg.title = korean ? "메시지 원문 복사" : "Copy message text";
+    copyMsg.onclick = () => copyText(m.body, copyMsg);
+    actGroup.append(copyMsg);
+    metaBar.append(whoGroup, actGroup);
+    entry.append(metaBar);
+    const content=isStudio ? renderRichBody(m.body) : node("pre","",m.body);
+    if(!isStudio)entry.append(node("h3","",identity(m.from)+" → "+identity(m.to)));
+    if(step && !["synthesis","revision"].includes(step.stage)) {
+      const fold=node("details","step-body");fold.dataset.id="step-"+m.id;
+      fold.open=openContext.has(fold.dataset.id);
+      fold.append(node("summary","",(korean?"내용 보기 · ":"Read · ")+m.body.replace(/[#*`\n]+/g," ").trim().slice(0,110)),content);entry.append(fold);
+    } else entry.append(content);
+    if(m.collaboration && window.studioCollaboration)entry.append(window.studioCollaboration.renderRun(m));
     if (m.context) {
       const ctx = node("details"); ctx.dataset.id = String(m.id); ctx.open = openContext.has(String(m.id));
       ctx.append(node("summary","",t("context")), node("pre","",m.context)); entry.append(ctx);
+    }
+    if (m.fileName) entry.append(node("p","small",(korean ? "프로젝트 파일 · " : "Project file · ")+
+      (m.fileName===":auto" ? (korean ? "AI가 파일 찾기" : "AI selection") : m.fileName)));
+    if (m.referenceFiles?.length) entry.append(node("p","small",(korean ? "참고 파일 · " : "Related files · ")+m.referenceFiles.join(", ")));
+    if (m.fileEdit) {
+      const box=node("details","file-proposal");box.dataset.id="edit-"+m.id;box.open=openContext.has(box.dataset.id) || !m.fileEdit.applied;
+      box.append(node("summary","",m.fileEdit.applied ? (korean ? "파일에 적용됨" : "Applied to file") :
+        (korean ? "파일 변경 제안 · 적용 전" : "Proposed file change · pending")),
+        window.memdexStudio ? renderDiff(m.fileEdit.diff) : node("pre","",m.fileEdit.diff));
+      const diffActions = node("div","diff-actions");
+      const copyDiff = node("button","qa-button",korean ? "Diff 복사" : "Copy diff");
+      copyDiff.type="button"; copyDiff.onclick=()=>copyText(m.fileEdit.diff, copyDiff);
+      diffActions.append(copyDiff);
+      if (!m.fileEdit.applied && window.memdexStudio && !new URL(location.href).searchParams.has("history")) {
+        const apply=node("button","qa-primary diff-apply",korean ? "파일에 적용" : "Apply to file"), feedback=node("span","small");
+        apply.type="button";feedback.setAttribute("role","status");
+        apply.onclick=async()=>{
+          apply.disabled=true;
+          try {
+            await window.memdexStudio.write(desktopSession,"message/apply-file",{reply:m.id});
+            if (selected!==null) await readThread(selected,false);
+            void refresh();
+          } catch (err) {
+            feedback.textContent=korean && err.message.includes("File changed since") ?
+              "그동안 파일이 바뀌었어요. 현재 파일을 다시 연결해 주세요." : err.message;
+            apply.disabled=false;
+          }
+        };
+        diffActions.prepend(apply); diffActions.append(feedback);
+      }
+      box.append(diffActions);
+      entry.append(box);
     }
     if (m.auto) modelProgress(entry, m, m.auto);
     for (const [model, state] of Object.entries(m.modelStatuses || {})) modelProgress(entry, m, state, model);
@@ -340,6 +628,10 @@ function modelProgress(entry, m, {state,error,attempt}, model) {
     state === "truncated" ? (korean ? "응답 길이 한도에 도달했어요" : "Reply reached its length limit") :
     (korean ? "응답을 받지 못했어요" : "Could not get a reply");
   const status = node("div","model-status");
+  status.dataset.pending = String(pending);
+  status.dataset.state = state;
+  if (korean && error?.startsWith("UNSUPPORTED_CLIENT: Gemini Code Assist"))
+    error="현재 로그인한 계정에서는 Gemini Code Assist가 이 CLI를 지원하지 않아요 (UNSUPPORTED_CLIENT). 세부 모델에서 Antigravity 또는 Gemini API 모델을 선택하세요.";
   const text = node("p","",agent(model || m.to)+" · "+label+(error ? " — "+error : ""));
   text.setAttribute("role","status");status.append(text);
   if (["failed","interrupted"].includes(state) && window.memdexStudio && !new URL(location.href).searchParams.has("history")) {
@@ -367,7 +659,11 @@ async function readThread(id, scroll) {
     threadStatus = "select";
     if (JSON.stringify(result.messages) !== JSON.stringify(thread)) updateThread(result.messages);
     if (scroll) {
-      if (window.memdexStudio && id === thread.at(-1)?.id) scrollToLatest();
+      if (window.memdexStudio) {
+        const latestQuestion=thread.findLast(m=>m.from==="studio-user" || session(m.from)?.agent==="studio-user");
+        if(latestQuestion?.id===thread[0]?.id)transcript.scrollTop=0;
+        else (el("entry-"+latestQuestion?.id) || el("entry-"+id))?.scrollIntoView({block:"start"});
+      }
       else el("entry-"+id)?.scrollIntoView({block:"nearest"});
     }
   } catch {
@@ -402,7 +698,7 @@ async function refresh() {
       document.dispatchEvent(new Event("memdex-state"));
       document.title = data.project + " · Memdex"; render();
       if (selected !== null && selected === previous) void readThread(selected, false);
-    } else if (selected !== null && (threadStatus === "failure" || thread.some(m=>[m.auto,...Object.values(m.modelStatuses || {})].some(s=>["queued","running"].includes(s?.state)))))
+    } else if (selected !== null && (threadStatus === "failure" || thread.some(m=>(m.fileEdit && !m.fileEdit.applied) || [m.auto,m.collaboration,...Object.values(m.modelStatuses || {})].some(s=>["queued","running"].includes(s?.state)))))
       void readThread(selected, false);
   } catch { status = "retry"; }
   finally {refreshing = false; showStatus(); if (!paused) presence();}
@@ -427,7 +723,8 @@ el("pause").onclick = () => {paused = !paused; showStatus(); if (!paused) void r
 el("language").onclick = () => {korean = !korean; textUI(); setUnreadReplies(unreadReplies); render();};
 document.querySelectorAll("[data-pane-target]").forEach(b => b.onclick = () => pane(b.dataset.paneTarget));
 document.addEventListener("keydown", event => {
-  if (event.key === "/" && el("qa-workspace").hidden && !event.defaultPrevented &&
+  if ((event.key === "/" || event.code === "Slash") && el("qa-workspace").hidden && !event.defaultPrevented &&
+      !document.querySelector("dialog[open]") &&
       !event.target.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false]),.xterm") &&
       !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
     event.preventDefault(); pane("feed"); el("search").focus();

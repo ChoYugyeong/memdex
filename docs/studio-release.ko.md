@@ -2,6 +2,22 @@
 
 Studio는 Memdex 저장소에서 개발하며 데스크톱 버전, Git 태그, Windows ZIP을 독립적으로 관리합니다. 첫 프리뷰는 `0.1.0-preview.1`입니다. 이미 만든 ZIP으로 시작하려면 압축을 모두 풀고 안의 `Memdex-Studio.exe`를 실행하세요. Windows x64용이며 Electron, 터미널과 Python 런타임이 들어 있습니다. 실제 검토 요청에는 이 PC에 설정된 Claude Code, Ollama의 Qwen, DeepSeek Harness를 사용합니다.
 
+## 더블클릭으로 로컬 재빌드
+
+개발 환경이 준비되어 있으면 저장소 루트의 **`rebuild-studio.bat`**를 더블클릭하세요. 현재 소스로 Windows 앱·ZIP·SHA-256을 만든 뒤 **기존 설치본을 업데이트하고 최신 앱을 실행**합니다. 이후에는 기존 **바탕화면·시작 메뉴의 Memdex Studio 바로가기**를 그대로 사용하면 됩니다.
+
+- 실행한 위치와 관계없이 BAT가 있는 저장소를 빌드합니다.
+- 매번 `dist/local/날짜-시간-고유값/` 아래 새 결과와 `build.log`를 남깁니다. 이전 빌드를 덮어쓰거나 지우지 않습니다.
+- Python·Electron·터미널 의존성을 먼저 확인합니다. 빠진 항목은 안내하며 자동 설치하지 않습니다. 처음 준비할 때는 아래 설정 절차를 따르세요.
+- SQLite는 `packaging/windows/sqlite-runtime.json`의 공식 Windows x64 배포본을 사용합니다. 첫 빌드는 다운로드가 필요하고 이후 `dist/dependencies` 캐시를 사용합니다. 매번 공개 SHA3-256과 대조하고 번들의 실제 버전·FTS5·JSON 동작을 검사합니다. 빌드 PC의 전역 Python은 바꾸지 않습니다. [DB 동시성과 복구 정책](database-safety.ko.md)을 참고하세요.
+- 설치 위치는 `%LOCALAPPDATA%\Memdex-Studio\app`으로 고정하며, 바탕화면·시작 메뉴 바로가기의 대상·작업 폴더·아이콘을 갱신합니다. Memdex DB와 사용자 설정은 변경하지 않습니다.
+- 실행 중인 설치본에 정상 종료를 요청합니다. 20초 안에 종료되지 않으면 설치본을 교체하지 않고 오류를 알립니다. 터미널 등 진행 중인 작업이 있다면 재빌드 전에 마치세요.
+- ZIP의 SHA-256·경로·앱 구성·번들 Python을 먼저 검증합니다. 이전 설치본은 `%LOCALAPPDATA%\Memdex-Studio\updates\날짜-시간-고유값\previous-app`에 해시 목록과 함께 보관합니다. 교체나 바로가기 저장 실패 시 이전 앱과 바로가기를 자동 복구합니다.
+- 성공·실패 메시지를 읽을 수 있도록 Enter를 누를 때까지 창을 유지합니다. 동시에 두 번 업데이트할 수 없으며, safe-ops가 설치된 PC에서는 host-lock도 사용합니다.
+- `-NoOpen -NoPause`는 **빌드와 설치 갱신까지 실행**하고 앱 실행·Enter 대기를 생략합니다. 설치 없이 빌드만 하려면 `-BuildOnly`, 사전 점검만 하려면 `-CheckOnly -NoPause`를 사용하세요.
+
+빌드는 성공했지만 업데이트만 실패한 경우, 앱을 정상 종료한 뒤 `packaging/windows/install-studio.ps1`을 다시 실행하면 `dist/studio-build.txt`에 기록된 최신 빌드를 사용합니다. 실패한 스테이징이나 이전 빌드는 자동 삭제하지 않습니다. 이전 버전을 직접 실행해야 하면 해당 업데이트 폴더의 `previous-app/Memdex-Studio.exe`를 사용할 수 있습니다.
+
 ## 버전과 빌드
 
 1. `studio/package.json`의 버전과 `studio/package-lock.json`의 루트 패키지 버전을 일치시킵니다. 다음 프리뷰부터는 `studio` 폴더에서 `npm version prerelease --preid=preview --no-git-tag-version`으로 두 파일을 함께 갱신할 수 있습니다.

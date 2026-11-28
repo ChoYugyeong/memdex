@@ -118,7 +118,10 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("schema v", text)
         self.assertIn("writable", text)
         self.assertIn("mcp tools", text)
-        self.assertIn("all good", text)
+        self.assertIn("one writer at a time", text)
+        self.assertIn("busy_timeout=10000ms", text)
+        self.assertIn("synchronous=2", text)
+        self.assertTrue(any(c.label == "backup" and c.status == "warn" for c in rep.checks))
 
     def skills_line(self, rep):
         return [c for c in rep.checks if c.label == "skills"][0]

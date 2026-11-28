@@ -203,6 +203,188 @@ class AutoReplyTests(unittest.TestCase):
                 self.assertEqual(request.get_header("Authorization"), "Bearer example-token" if base==first else None)
         self.assertIsNone(studio_models._NoRedirect().redirect_request(None,None,302,"",{},second))
 
+    def test_chat_model_changes_sync_but_queued_attempts_keep_original_choice(self):
+        ai,peer="model:codex","model:claude"
+        root=self.send(models=[ai,peer],variants={ai:"example-v1"})
+        def choose(ai,expected,model):
+            return self.view.dispatch("write", dict(token=self.token,action="model/select",
+                                      body=dict(root=root,ai=ai,model=model,expected=expected)))
+        choose(ai,"example-v1","example-v2")
+        with self.assertRaises(ValueError):
+            choose(ai,"example-v1","example-v3")
+        self.assertEqual(self.read("state")["chatModels"][root],{ai:"example-v2"})
+        with patch.object(auto,"run_model",return_value=("failed","offline")) as run:
+            auto.worker(self.path,root,1,ai)
+            self.assertEqual(run.call_args.args[2],{"provider":"codex","model":"example-v1"})
+        auto.retry(self.path,self.project,dict(id=root,attempt=1,model=ai))
+        with patch.object(auto,"run_model",return_value=("completed","ok")) as run:
+            auto.worker(self.path,root,2,ai)
+            self.assertEqual(run.call_args.args[2]["model"],"example-v1")
+        with self.assertRaises(ValueError):
+            self.send(key="follow",models=[ai,peer],reply=root,variants={ai:"example-v1"})
+        self.assertEqual(len(self.read(f"thread/{root}")["messages"]),2)
+        mid=self.send(key="follow",models=[ai,peer],reply=root,variants={ai:"example-v2"})
+        with patch.object(auto,"run_model",return_value=("completed","ok")) as run:
+            auto.worker(self.path,mid,1,ai)
+            self.assertEqual(run.call_args.args[2]["model"],"example-v2")
+            auto.worker(self.path,mid,1,peer)
+            self.assertEqual(len(run.call_args.args),2)
+        with self.assertRaises(ValueError):
+            choose("model:qwen","","outside")
+        choose(ai,"example-v2","")
+        self.assertNotIn(root,self.read("state")["chatModels"])
+
+    def test_deepseek_pro_choice_and_retry_of_preview_11_request(self):
+        ai, peer = "model:deepseek", "model:claude"
+        self.assertEqual(self.read("model/options/"+ai)["choices"], ["deepseek-flash", "deepseek-v4-pro"])
+        mid = self.send(models=[ai, peer], variants={ai: "deepseek-pro"})
+        with patch.object(auto.providers, "run_deepseek", return_value=("failed", "INVALID_REQUEST")):
+            auto.worker(self.path, mid, 1, ai)
+        with patch.object(auto.review, "run_claude", return_value=("completed", "Claude reply")) as claude:
+            auto.worker(self.path, mid, 1, peer)
+            auto.retry(self.path, self.project, dict(id=mid, attempt=1, model=ai))
+            with patch.object(auto.providers, "run_deepseek", return_value=("completed", "Pro reply")) as deepseek:
+                auto.worker(self.path, mid, 2, ai)
+            claude.assert_called_once()
+        self.assertEqual(deepseek.call_args.args[2], "deepseek-v4-pro")
+        replies = self.read(f"thread/{mid}")["messages"][1:]
+        self.assertEqual([row["from"] for row in replies], [peer, ai])
+
+    def test_project_tabs_and_qwen_subscription_route(self):
+        self.assertEqual(self.read("state")["modelTabs"], ["model:qwen", "model:gemini", "model:antigravity", "model:deepseek"])
+        def write(action, body):
+            return self.view.dispatch("write", dict(token=self.token, action=action, body=body))
+        model = "qwen-subscription/qwen4-max"
+        ai = write("model/add", dict(name="qwen4-max", provider="qwen-code", model=model))["id"]
+        self.assertIn(ai, self.read("state")["modelTabs"])
+        write("model/tab", dict(ai=ai, visible=False))
+        write("model/tab", dict(ai="model:qwen", visible=False))
+        self.assertIn(ai, self.read("state")["customModels"])
+        self.assertEqual(write("model/tab", dict(ai=ai, visible=True)), ["model:gemini", "model:antigravity", "model:deepseek", ai])
+        other = resolve(self.root / "other")
+        self.assertEqual(studio_models.visible_tabs(self.path, other, {}), ["model:qwen", "model:gemini", "model:antigravity", "model:deepseek"])
+        with self.assertRaises(ValueError):
+            studio_models.set_tab(self.path, other, dict(ai=ai, visible=True))
+        with patch.object(studio_models, "qwen_command", return_value="qwen"), patch.object(
+                studio_models.subprocess, "run") as cli:
+            cli.return_value.returncode = 0
+            cli.return_value.stdout = "MODEL\nqwen4-max (" + model + ")\n"
+            self.assertEqual(self.read("model/qwen-code"), {model: "qwen4-max"})
+            self.assertEqual(self.read("model/options/"+ai)["choices"], [model])
+            with patch.object(auto.providers, "local_json", side_effect=OSError("Ollama offline")):
+                choices = self.read("model/options/model:qwen")
+                route = choices["choices"][0]
+                self.assertEqual(choices["labels"][route], "qwen4-max · Qwen Code")
+                self.assertFalse(choices["unavailable"])
+            with patch.object(studio_models, "run_qwen_code", return_value=("completed", "ok")) as qwen:
+                auto.run_model("model:qwen", "question", {"provider":"qwen","model":route})
+                self.assertEqual(qwen.call_args.args[2], model)
+            mid = self.send(models=[ai])
+            cli.return_value.stdout = 'Skill command renamed.\n{"type":"result","result":"hello"}'
+            auto.worker(self.path, mid, 1)
+            self.assertIn(model, cli.call_args.args[0])
+            self.assertEqual(self.read(f"thread/{mid}")["messages"][-1]["body"], "hello")
+
+    def test_gemini_catalog_and_selected_model(self):
+        with patch.object(studio_models, "gemini_command", return_value=["gemini"]), patch.object(
+                studio_models.subprocess, "run") as cli:
+            cli.return_value.returncode = 0
+            cli.return_value.stdout = '[{"modelId":"gemini-example","displayName":"Gemini Example"}]'
+            self.assertEqual(self.read("model/gemini"), {"gemini-example":"Gemini Example"})
+            opts = self.read("model/options/model:gemini")
+            self.assertEqual(opts["choices"][0], "gemini-example")
+            self.assertIn("antigravity/gemini-4-argon", opts["choices"])
+            self.assertIn("gemini-api/gemini-4-carbon", opts["choices"])
+            self.assertIn("gemini-api/gemma-4-31b-it", opts["choices"])
+            mid=self.send(models=["model:gemini"],variants={"model:gemini":"gemini-example"})
+            cli.return_value.stdout='{"response":"hello"}'
+            auto.worker(self.path,mid,1)
+            self.assertIn("gemini-example",cli.call_args.args[0])
+            self.assertEqual(self.read(f"thread/{mid}")["messages"][-1]["body"],"hello")
+            cli.return_value.returncode=1
+            cli.return_value.stderr="IneligibleTierError: UNSUPPORTED_CLIENT"
+            state,error=studio_models.run_gemini(self.root,"question","gemini-example","system",5)
+            self.assertEqual(state,"failed")
+            self.assertIn("UNSUPPORTED_CLIENT",error)
+
+    def test_antigravity_cli_and_managed_agent_gemini_models(self):
+        from io import BytesIO
+        self.assertIn("gemini-4-carbon", self.read("model/antigravity"))
+        self.assertIn("gemini-4-hydrogen", self.read("model/gemini-catalog"))
+        opts = self.read("model/options/model:antigravity")
+        self.assertEqual(opts["provider"], "antigravity")
+        self.assertIn("gemini-4-argon", opts["choices"])
+        self.assertIn("gemini-3.8-flash", opts["choices"])
+        with patch.object(studio_models, "antigravity_command", return_value=["agy"]), patch.object(
+                studio_models.subprocess, "run") as cli:
+            cli.return_value.returncode = 0
+            cli.return_value.stdout = '{"event":"result","result":{"status":"SUCCESS","response":"antigravity cli reply"}}'
+            cli.return_value.stderr = ""
+            mid = self.send(models=["model:antigravity"], variants={"model:antigravity": "gemini-4-argon"})
+            auto.worker(self.path, mid, 1)
+            argv = cli.call_args.args[0]
+            self.assertIn("--model", argv)
+            self.assertIn("gemini-4-argon", argv)
+            self.assertEqual(self.read(f"thread/{mid}")["messages"][-1]["body"], "antigravity cli reply")
+        # Fallback to Antigravity Managed Agent via Gemini Interactions API (v1beta) when agy CLI is unavailable.
+        steps_resp = json.dumps({
+            "status": "completed",
+            "steps": [
+                {"type": "thought", "signature": "sig"},
+                {"type": "model_output", "content": [{"type": "text", "text": "managed agent reply"}]},
+            ],
+        }).encode("utf-8")
+        with patch.object(studio_models, "antigravity_command", side_effect=ValueError("missing")), \
+             patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key"}), \
+             patch.object(studio_models, "build_opener") as build:
+            build.return_value.open.return_value = BytesIO(steps_resp)
+            state, body = studio_models.run_gemini(self.root, "hello", "antigravity/gemini-4-carbon", "sys", 10)
+            self.assertEqual((state, body), ("completed", "managed agent reply"))
+            req = build.return_value.open.call_args.args[0]
+            self.assertEqual(req.full_url, "https://generativelanguage.googleapis.com/v1beta/interactions")
+            self.assertEqual(req.get_header("X-goog-api-key"), "test-gemini-key")
+            sent = json.loads(req.data.decode("utf-8"))
+            self.assertEqual(sent["agent"], studio_models.ANTIGRAVITY_AGENT)
+            self.assertEqual(sent["environment"], "remote")
+            self.assertEqual(sent["agent_config"], {"type": "antigravity", "model": "gemini-4-carbon"})
+        # Native Gemini Interactions API (v1) for gemini-api/ routed models.
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key"}), \
+             patch.object(studio_models, "build_opener") as build:
+            build.return_value.open.return_value = BytesIO(json.dumps({
+                "status": "incomplete",
+                "steps": [{"type": "model_output", "content": [{"type": "text", "text": "partial gemini 4"}]}],
+            }).encode("utf-8"))
+            state, body = studio_models.run_gemini(self.root, "hello", "gemini-api/gemini-4-hydrogen", "sys", 10)
+            self.assertEqual(state, "truncated")
+            self.assertIn("partial gemini 4", body)
+            req = build.return_value.open.call_args.args[0]
+            self.assertEqual(req.full_url, "https://generativelanguage.googleapis.com/v1/interactions")
+            sent = json.loads(req.data.decode("utf-8"))
+            self.assertEqual(sent["model"], "gemini-4-hydrogen")
+            self.assertFalse(sent["store"])
+
+    def test_qwen_picker_excludes_embedding_only_models(self):
+        catalog = [{"models":[{"name":"qwen-chat"},{"name":"embedding-only"}]},
+                   {"capabilities":["completion","tools"]},{"capabilities":["embedding"]}]
+        with patch.object(auto.providers, "local_json", side_effect=catalog), patch.object(
+                studio_models, "qwen_choices", return_value={}):
+            self.assertEqual(self.read("model/options/model:qwen")["choices"], ["qwen-chat"])
+
+    def test_custom_participant_model_options_and_override_keep_connection(self):
+        register=dict(name="Local custom",provider="compatible",base="http://localhost:1234/v1",model="original")
+        ai=studio_models.register(self.path,self.project,register)["id"]
+        with patch.object(studio_models,"compatible_choices",return_value=["alternate","alternate","bad id"]):
+            self.assertEqual(self.read("model/options/"+ai),dict(provider="compatible",default="original",
+                             choices=["alternate"],unavailable=False))
+        mid=self.send(models=[ai],variants={ai:"alternate"})
+        with patch.object(studio_models,"run_compatible",return_value=("completed","ok")) as run:
+            auto.worker(self.path,mid,1)
+        config=run.call_args.args[0]
+        self.assertEqual((config["provider"],config["base"],config["model"]),("compatible",register["base"],"alternate"))
+        self.assertEqual(studio_models.listing(self.path,self.project)[ai]["model"],"original")
+        with self.assertRaises(ValueError):
+            self.send(key="bad",models=[ai],variants={"model:qwen":"other"})
+
     def test_ollama_existing_service_does_not_spawn_and_missing_model_is_reported(self):
         with patch.object(auto.socket,"create_connection"), patch.object(auto.subprocess,"Popen") as start:
             auto._ensure_ollama()

@@ -5,6 +5,60 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **IDE Notification Center, Live AI Activity Indicator, Unread Badges & Explorer Vertical Resize.**
+  - Added top-bar **Notifications Center (`🔔`)** with unread badge, severity-colored **stacked interactive toasts** with quick `"Open chat"` actions, live pulsing **`AI 응답 생성 중`** activity pill, unread dots on chat rows & view tabs, window title badge `(N)`, and native Windows desktop notifications + taskbar flash when AI replies or errors arrive in the background.
+  - Added a draggable horizontal splitter (`explorer-h-splitter`) and collapsible chevrons between **Task Tree** and **AI Sessions** in the Explorer sidebar (persisted in `localStorage`), plus a vertical splitter on the IDE local chat sidebar and proper `col-resize`/`row-resize` cursors.
+- **User-Defined Drag-and-Drop Grouping & Studio Settings Manager (`Ctrl+,`).**
+  - Added persistent SQLite project grouping preferences (`studio_project_prefs` via `projectPrefs` IPC) supporting drag-and-drop project merging, dropzone separation (`ungroup`), custom group names & 8-color labels, manual Active/Temp overrides, and automatic clustering restore.
+  - Added draggable conversation cards with custom **Chat Folders** (`★ 중요` + custom folders) and draggable Participating AI chips with editable named **AI Groups** (`compose.js`).
+  - Added **Studio Settings & Group Manager (`Ctrl+,`)** covering Project Groups, Chat Folders, Theme, UI Font Scale (`92%` / `100%` / `110%`), Compact Density mode, and Default Project Drawer filter.
+- **New Project Creation Wizard (`+ 새 프로젝트` / `Ctrl+Shift+N`) & Workspace Ergonomics.**
+  - Added `create_project()` in `memdex/studio_projects.py` + `createProject` / `pickParentFolder` / `revealFolder` IPC in `studio/main.cjs` with 5 starter templates (`empty`, `python`, `web`, `node`, `skill`), optional `git init` & Memdex indexing, and safe name/path validation.
+  - Added project favorites pinning (`★`), Explorer quick `+` task creation, active folder reveal in Windows Explorer, one-click Copy Full Thread as Markdown (`대화 복사`), composer quick pills (`@ 파일`, `/ 템플릿`, `⚙ 세부 모델`), and vendor color dots on AI chips.
+- **Metadata-driven Project Clustering & Switcher Drawer (`memdex/studio_projects.py`, `studio/studio.js`).**
+  - Parses `.git/config` remote URLs, project manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `SKILL.md`), canonical version/branch/copy slugs (`-p0.x`, `-vN`, `-src`, `-brief`, `-qa`), and subfolder/container hierarchies to automatically group related project variants while isolating temporary/scratchpad/deleted paths into `Active` / `All` / `Temp & Archive` tabs.
+- **Antigravity & multi-model Gemini support in Memdex Studio and CLI review.**
+  - Added built-in `model:antigravity` tab and provider (`antigravity` CLI via `agy`, plus automatic fallback to
+    the Gemini Interactions API Managed Agent `antigravity-preview-09-2026` with `agent_config.model`).
+  - Added curated current Gemini model catalog — including **Gemini 4 Neon** (`gemini-4-neon`,
+    `gemini-4-neon:high`, `gemini-4-neon:low`) as default for `model:antigravity`, alongside `gemini-4-carbon`,
+    `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`,
+    `gemini-3.1-flash-lite`, `gemma-4-31b-it`, and `gemma-4-26b-a4b-it` — across Model Details and the `+ Add tab`
+    manager, plus native Gemini Interactions API (`v1` / `v1beta` `/interactions`, `steps` schema, automatic
+    `thinking_level` extraction for `:high`/`:low`) while preserving OpenAI-compatible `/openai` endpoints.
+  - Added `gemini` and `antigravity` providers to `memdex review` and MCP `review`.
+  - Added Antigravity (`~/.gemini/config/mcp_config.json`) to `memdex connect` and `memdex config`, and extended
+    `autohandoff` transcript parsing to read Antigravity (`USER_INPUT`/`PLANNER_RESPONSE`) and Codex
+    (`response_item`) JSONL sessions in addition to Claude Code.
+  - Extended `memdex stats` with a cross-vendor coordination summary (projects, agent families, open and
+    peer-verified tasks).
+- **IDE ergonomics upgrade for Memdex Studio (`studio/`).**
+  - Added Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), Ledger Dark / Studio Light theme toggle, collapsible
+    Explorer sidebar (`Ctrl+B`), resizable split panes (including QA Review Studio), resizable inline composer
+    drawer, draggable & resizable detail dialogs (Model Details, Add/Edit Model, Tab Manager, File Picker,
+    Skills Registry), double-click layout reset, and IDE status bar.
+  - Added IDE right-click context menus across Participating AI chips, Model Tabs, Reader messages/code blocks,
+    Chat feed rows, Explorer tasks/sessions, Project picker, and Composer textarea — including direct per-AI
+    model variant editing, Solo mode, custom model edit/delete (`model/update`, `model/remove`), and saved AI
+    squad presets.
+  - Added Studio Skills Registry modal (`Ctrl+Shift+S`, `skills/list`, `skills/show`, `skills/scan`) with
+    search, approval badges, hazard checks, CLI approve command copy, and approved rubric insertion into chat,
+    plus the project skill `skills/ide-studio-craft/SKILL.md`.
+  - Added rich Markdown and fenced code block cards with one-click Copy buttons, color-coded unified diff viewer
+    with Copy Diff, and inline `@file` autocomplete plus `/review`, `/fix`, `/explain`, `/test`, `/handoff`
+    slash prompt templates in the composer.
+  - Added local Antigravity and Gemini CLI chat transcript discovery in `studio_chats`.
+
+### Fixed
+- Fixed newly created projects disappearing from the Project Switcher after switching away (`studio_projects.create_project()` now calls `Store.index()` instead of non-existent `index_project()`, so the initial Memdex indexing and setup note succeed, and `studio_rpc.project_groups()` now queries the `notes` table).
+- Fixed Explorer Task Tree vertical drag resizing clamping at 47% (`workspace.css` specificity override in `studio.css`), guarded all 11 `<dialog>.showModal()` calls against `InvalidStateError` (including `Ctrl+Shift+N` toggle), removed dead `.studio-toast` CSS, and prevented replies in the active focused chat from incrementing unread bell/title badges while clearing unread chat dots immediately on click.
+- Fixed AI auto-selection reliability in both the composer (auto-recovering a default direct AI model when saved/deleted/stale recipients would otherwise leave Send disabled) and backend `:auto` file auto-selection (`studio_workspace.py`: tolerant JSON extraction from prose/fenced replies, Windows backslash/`./`/case-insensitive path matching, and keyword-ranked shortlisting for large repos >10KB).
+- Fixed Project Drawer / Model Picker `onclose` focus stealing when transitioning directly into Settings or New Project modals.
+- Fixed Memdex Studio keyboard shortcuts (`Ctrl+K`, `Ctrl+Shift+P`, `F1`, `Ctrl+Shift+S`, `Ctrl+M`, `Ctrl+B`, `Ctrl+N`, ``Ctrl+` ``, `Ctrl+J`, `Ctrl+Shift+O`, `Ctrl+Shift+F`, `Ctrl+/`, `Alt+1`/`Alt+2`) under Korean/non-ASCII IME layouts by matching physical key `e.code` in capture phase, turning Welcome & status-bar shortcut pills into clickable quick actions, guarding `:auto` starter prompts on multi-AI/large repos, and adding `packaging/windows/install-studio.ps1` for stable Desktop & Start Menu shortcuts.
+- `LocalChats.refresh()` now tolerates unreadable IDE session directories (`OSError` / `PermissionError`)
+  instead of failing project group enumeration.
+
 ## [0.6.0] - 2026-11-28
 
 ### Added

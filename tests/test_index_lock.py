@@ -39,25 +39,26 @@ class IndexLockTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_a_writer_is_not_blocked_while_indexing(self):
-        writer = Store(self.db)
         # Make indexing slow enough that the old single-transaction version would hold the lock.
-        original = writer._index_file
         calls = {"n": 0}
-
-        def slow_index(project, rel, prev):
-            calls["n"] += 1
-            time.sleep(0.004)
-            return original(project, rel, prev)
-
-        writer._index_file = slow_index
         project = resolve(self.root)
-
         done = threading.Event()
+        errors = []
 
         def run_index():
+            writer = Store(self.db)
+            original = writer._index_file
+            def slow_index(project, rel, prev):
+                calls["n"] += 1
+                time.sleep(0.004)
+                return original(project, rel, prev)
+            writer._index_file = slow_index
             try:
                 writer.index(project)
+            except Exception as exc:
+                errors.append(exc)
             finally:
+                writer.close()
                 done.set()
 
         t = threading.Thread(target=run_index)
@@ -77,6 +78,7 @@ class IndexLockTests(unittest.TestCase):
         done.wait(timeout=60)
         t.join(timeout=60)
         self.assertTrue(done.is_set(), "indexing did not finish")
+        self.assertEqual(errors, [])
         self.assertLess(waited, 5.0, f"the other writer waited {waited:.1f}s for the index lock")
         self.assertGreater(calls["n"], 0)
 

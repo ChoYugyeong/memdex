@@ -335,7 +335,11 @@ class FollowTests(Base):
             time.sleep(0.6)
             # Post through the store: the CLI call below sets MEMDEX_AGENT for this whole process, and a
             # Session would read it and post as codex, which is the self-message case.
-            self.store.post(self.project, "deepseek@demo", "the build is red", "codex")
+            sender = Store(self.store.path)
+            try:
+                sender.post(self.project, "deepseek@demo", "the build is red", "codex")
+            finally:
+                sender.close()
 
         threading.Thread(target=later, daemon=True).start()
         code, out, err = self.cli("inbox", "--follow", "--timeout", "10", "--poll", "0.2",

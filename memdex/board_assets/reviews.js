@@ -33,7 +33,7 @@ Object.assign(words, {
   qaUnknown:["Could not reach the workspace. Retry to recover the same request.","연결을 확인하고 다시 누르면 같은 요청을 복구해요."]
 });
 
-const qaProviders = {claude:"Claude", qwen:"Qwen", deepseek:"DeepSeek"};
+const qaProviders = {claude:"Claude", qwen:"Qwen", deepseek:"DeepSeek", gemini:"Gemini", antigravity:"Antigravity"};
 let qaOptions = null, qaFiles = [], qaRuns = [], qaRun = null, qaTask = 0;
 let qaBusy = false, qaLoading = false, qaSerial = 0, qaDraft = null;
 const qaCards = new Map();
@@ -217,9 +217,10 @@ function qaCard(provider, attempts, runId) {
   const card = node("article","qa-card"); card.dataset.state = state;
   card.dataset.provider = provider;
   const header = node("header","qa-card-head"), title = node("div","qa-provider");
-  const mark = node("span","qa-mark",qaProviders[provider][0]);
+  const provName = qaProviders[provider] || provider;
+  const mark = node("span","qa-mark",(provName[0] || "?").toUpperCase());
   mark.setAttribute("aria-hidden","true");
-  title.append(mark,node("h2","",qaProviders[provider]));
+  title.append(mark,node("h2","",provName));
   if (latest) title.append(node("small","qa-attempt",t("qaAttempt")+" "+latest.attempt));
   header.append(title,node("span","qa-state",t(state))); card.append(header);
   if (!latest) return card;

@@ -119,6 +119,11 @@ def submit(session, question, files, task_id, request_key="", provider="claude",
                 claude_command()
             elif provider == "deepseek":
                 providers.deepseek_command()
+            elif provider == "gemini":
+                from . import studio_models
+                if not model.startswith(studio_models.GEMINI_API_PREFIX) and not model.startswith(studio_models.ANTIGRAVITY_PREFIX):
+                    if not studio_models.gemini_api_key():
+                        studio_models.gemini_command()
             elif provider in ("qwen", "ollama"):
                 providers.check_ollama(model, SYSTEM + "\n\n" + payload)
             request_id = enqueue(db, session.project, session.agent, origin, task_id, question, key,
@@ -274,12 +279,19 @@ def worker(db_path, request_id):
                 state, result = run_claude(job["root"], job["payload"])
             elif job["provider"] == "deepseek":
                 state, result = providers.run_deepseek(job["root"], job["payload"], job["model"], SYSTEM, TIMEOUT)
-            elif job["provider"] == "antigravity":
+            elif job["provider"] in ("gemini", "antigravity"):
                 from . import studio_models
                 # The enqueued snapshot contains all evidence. Keep CLI discovery
                 # of project instructions and any per-run policy files out of the checkout.
                 with tempfile.TemporaryDirectory(prefix="memdex-review-") as folder:
-                    state, result = studio_models.run_antigravity(folder, job["payload"], job["model"], SYSTEM, TIMEOUT)
+                    chosen = job["model"]
+                    if job["provider"] == "antigravity":
+                        state, result = studio_models.run_antigravity(folder, job["payload"], chosen, SYSTEM, TIMEOUT)
+                    else:
+                        chosen = chosen or "gemini-4-hydrogen"
+                        if chosen in studio_models.GEMINI_MODELS and studio_models.gemini_api_key():
+                            chosen = studio_models.GEMINI_API_PREFIX + chosen
+                        state, result = studio_models.run_gemini(folder, job["payload"], chosen, SYSTEM, TIMEOUT)
             else:
                 state, result = providers.run_ollama(job["payload"], job["model"], SYSTEM, TIMEOUT)
         except Exception:

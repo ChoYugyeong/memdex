@@ -49,3 +49,7 @@ packages = ["memdex"]
 [tool.setuptools.package-data]
 memdex = ["board_assets/*.html", "board_assets/*.css", "board_assets/*.js", "board_assets/*.ico"]
 
+[tool.setuptools.data-files]
+"share/memdex/skills/memdex" = ["skills/memdex/SKILL.md"]
+"share/memdex/skills/memdex/references" = ["skills/memdex/references/modes.md"]
+

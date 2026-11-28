@@ -21,6 +21,7 @@ from typing import Optional
 from . import __version__, embed, kensaku
 from .project import resolve
 from .store import Store, default_path
+from .database import wal_reset_fixed
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 _ICON = {OK: "✓", WARN: "!", FAIL: "✗"}
@@ -102,6 +103,11 @@ def run(path: Optional[str] = None, db_path: Optional[str] = None, offline: bool
     else:
         rep.add(FAIL, "python", f"{v.major}.{v.minor} — memdex needs 3.9 or newer")
 
+    rep.add(OK if wal_reset_fixed() else WARN, "sqlite", sqlite3.sqlite_version +
+            ("; WAL-reset fix present" if wal_reset_fixed() else
+             "; missing WAL-reset fix — use SQLite >=3.51.3 (or 3.50.7/3.44.6 backport); "
+             "https://sqlite.org/wal.html#walresetbug"))
+
     db_path = db_path or default_path()
     existed = os.path.exists(db_path)
     try:
@@ -121,9 +127,21 @@ def run(path: Optional[str] = None, db_path: Optional[str] = None, offline: bool
         try:
             store.db.execute("BEGIN IMMEDIATE")
             store.db.execute("ROLLBACK")
-            rep.add(OK, "writable", "WAL mode; several agents can write at once")
+            journal = store.db.execute("PRAGMA journal_mode").fetchone()[0]
+            sync = store.db.execute("PRAGMA synchronous").fetchone()[0]
+            busy = store.db.execute("PRAGMA busy_timeout").fetchone()[0]
+            rep.add(OK if journal == "wal" else WARN, "writable",
+                    f"{journal}; one writer at a time, concurrent snapshot readers; "
+                    f"synchronous={sync} (2=FULL), busy_timeout={busy}ms")
         except sqlite3.Error as e:
-            rep.add(FAIL, "writable", f"{e} — check file permissions")
+            rep.add(FAIL, "writable", f"{e} — check active writers and file permissions")
+
+        from pathlib import Path
+        backups = list((Path(store.path).parent / "backups").glob("memdex-*.db"))
+        latest = max((p.stat().st_mtime for p in backups), default=0)
+        rep.add(OK if latest and time.time() - latest < 86400 else WARN, "backup",
+                f"default backup directory: {_ago(latest)}; {len(backups)} snapshot(s). "
+                "Create/verify: memdex backup (no automatic restore)")
 
         project = resolve(path or os.getcwd())
         count, last = store.db.execute(

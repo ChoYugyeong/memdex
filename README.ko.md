@@ -422,7 +422,12 @@ cd ..
 python -m memdex board --desktop
 ```
 
-Studio는 데스크톱 버전과 `studio-v*` 태그를 별도로 관리합니다. `python packaging/windows/build.py --studio-dist dist/studio`로 버전이 붙은 Windows ZIP과 SHA-256 검증 파일을 만듭니다. [Studio 빌드·릴리스 절차](docs/studio-release.ko.md)
+Studio를 로컬에서 다시 빌드하려면 루트의 **`rebuild-studio.bat`를 더블클릭**하세요. 날짜별 빌드를 만든 뒤 기존 설치본과 바탕화면·시작 메뉴 바로가기를 업데이트하고 최신 앱을 실행합니다. 이전 설치본은 복구용으로 보관합니다. 설치 없이 빌드만 하려면 `-BuildOnly`를 사용하세요. Studio는 데스크톱 버전과 `studio-v*` 태그를 별도로 관리합니다. [Studio 빌드·릴리스 절차](docs/studio-release.ko.md)
+
+**로컬 AI 기억 수집:** Studio의 **IDE 기록**에서 Codex·Claude Code·Antigravity·Gemini CLI 대화를 함께 찾고,
+**프로젝트 기억 → 수집 설정**에서 설치된 Ollama 모델과 간격을 선택하세요. 현재 프로젝트의 새 텍스트만 요약해
+출처와 함께 저장하며, 다른 IDE의 memdex 검색·브리핑에서도 사용할 수 있습니다. CLI는 `memdex collect`입니다.
+[설정·지원 범위·실행 예시](docs/local-memory.ko.md)
 
 웹 브라우저에서도 같은 보드를 열 수 있습니다.
 

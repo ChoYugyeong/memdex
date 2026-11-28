@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, session } = require("electron");
+const { app, BrowserWindow, Notification, dialog, ipcMain, protocol, session, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const Backend = require("./backend.cjs");
@@ -13,7 +13,7 @@ let backend, window, view, terminals, switching = false, closing = false;
 function installAssets(board) {
   const files = new Map();
   for (const name of ["index.html", "workspace.js", "reviews.js", "workspace.css"]) files.set(name, path.join(board, name));
-  for (const name of ["studio.js", "chats.js", "compose.js", "studio.css"]) files.set(name, path.join(__dirname, name));
+  for (const name of ["studio.js", "chats.js", "collaboration.js", "compose.js", "memory.js", "organize.js", "studio.css", "conversation.css"]) files.set(name, path.join(__dirname, name));
   for (const font of ["PretendardVariable.woff2", "IBMPlexMono-Regular.woff2"]) {
     files.set(font, path.join(__dirname, "fonts", font));
   }
@@ -27,8 +27,8 @@ function installAssets(board) {
     let body = await fs.readFile(files.get(name));
     if (name === "index.html") {
       body = body.toString("utf8").replace('<meta name="color-scheme" content="dark">', '<meta name="color-scheme" content="light">').replace("</head>",
-        '<link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="studio.css">' +
-        '<script defer src="xterm.js"></script><script defer src="fit.js"></script><script defer src="studio.js"></script><script defer src="chats.js"></script><script defer src="compose.js"></script></head>')
+        '<link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="studio.css"><link rel="stylesheet" href="conversation.css">' +
+        '<script defer src="xterm.js"></script><script defer src="fit.js"></script><script defer src="studio.js"></script><script defer src="chats.js"></script><script defer src="collaboration.js"></script><script defer src="compose.js"></script><script defer src="memory.js"></script><script defer src="organize.js"></script></head>')
         .replace("</footer>", '<span class="studio-version">Studio ' + require("./package.json").version + '</span></footer>');
     }
     const type = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -79,6 +79,7 @@ async function start() {
   window.on("page-title-updated", event => event.preventDefault());
   window.webContents.on("will-navigate", event => event.preventDefault());
   window.webContents.on("will-attach-webview", event => event.preventDefault());
+  window.on("focus", () => { try { window.flashFrame(false); } catch {} });
   window.setMenu(null);
   window.once("close", () => { closing = true; });
   ipcMain.handle("studio", async (event, token, method, ...args) => {
@@ -88,8 +89,44 @@ async function start() {
     switch (method) {
       case "read": return backend.request("read", { token, endpoint: args[0] });
       case "write": return backend.request("write", { token, action: args[0], body: args[1] });
-      case "projects": return { current: view, groups: await backend.request("groups") };
+      case "projects": return { current: view, groups: await backend.request("groups"),
+        defaultParent: await backend.request("defaultParent", { token }) };
+      case "projectPrefs": return backend.request("projectPrefs", { token, body: args[0] || {} });
       case "pickFolder": return changeProject("folder", {pane:args[0]});
+      case "pickParentFolder": {
+        const picked = await dialog.showOpenDialog(window, {
+          properties: ["openDirectory", "createDirectory"],
+          defaultPath: (typeof args[0] === "string" && args[0]) || view.folder || undefined,
+        });
+        return picked.canceled ? "" : picked.filePaths[0];
+      }
+      case "createProject": return changeProject("createProject", { ...(args[0] || {}), pane: args[1] || "messages" });
+      case "revealFolder": {
+        if (!view.folder) throw new Error("Open a local project folder first.");
+        const err = await shell.openPath(view.folder);
+        if (err) throw new Error(err);
+        return true;
+      }
+      case "notify": {
+        const spec = args[0] || {};
+        const title = String(spec.title || "Memdex Studio").slice(0, 120);
+        const body = String(spec.body || "").slice(0, 260);
+        if (!window.isFocused()) {
+          try { window.flashFrame(true); } catch {}
+          if (Notification.isSupported()) {
+            const n = new Notification({ title, body, icon: path.join(board, "studio.ico") });
+            n.on("click", () => { if (window.isMinimized()) window.restore(); window.focus(); });
+            n.show();
+          }
+        }
+        return true;
+      }
+      case "setBadge": {
+        const count = Math.max(0, Math.min(999, Number(args[0]) || 0));
+        const baseTitle = view?.name ? view.name + " — Memdex Studio" : "Memdex Studio";
+        window.setTitle(count > 0 ? "(" + count + ") " + baseTitle : baseTitle);
+        return true;
+      }
       case "select": return changeProject("select", { key: args[0], checkout: args[1], pane:args[2] });
       default:
         if (typeof method !== "string" || !method.startsWith("terminal.")) throw new Error("Unknown Studio action.");

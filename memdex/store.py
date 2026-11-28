@@ -1,8 +1,9 @@
 """SQLite storage: file index, content-addressed summaries, notes, messages, claims.
 
 One database (default ~/.memdex/memdex.db) is shared by every agent and every
-project on the machine. WAL mode lets several MCP servers read and write it at
-once. Nothing is written inside the project, so nothing ends up in a commit.
+project on the machine. WAL allows concurrent readers and serializes writers.
+Each worker owns a connection; never share one Store across threads. Nothing is
+written inside the project, so nothing ends up in a commit.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Any, Optional
 
 from . import embed, keys, scan
 from .project import Project
+from .database import write_transaction
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(
@@ -311,12 +313,27 @@ class Store:
                     os.chmod(db_dir, 0o700)
                 except OSError:
                     pass
-        self.db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
+        self.db = sqlite3.connect(self.path, timeout=10)
         self.db.row_factory = sqlite3.Row
+        try:
+            self._initialize()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _initialize(self) -> None:
+        # Refuse a future schema before changing its journal mode, tables or indexes.
+        current = int(self.db.execute("PRAGMA user_version").fetchone()[0])
+        if current > SCHEMA_VERSION:
+            self.db.close()
+            raise RuntimeError(
+                f"database schema v{current} is newer than this memdex (v{SCHEMA_VERSION}); "
+                f"upgrade memdex: pip install -U memdex-mcp")
         # Several processes may create the database at the same moment. The busy
         # timeout does not cover the journal-mode switch, so retry it by hand.
         _retry(lambda: self.db.execute("PRAGMA journal_mode=WAL"))
-        self.db.execute("PRAGMA synchronous=NORMAL")
+        # Acknowledged memories/messages should survive power loss, not only process crashes.
+        self.db.execute("PRAGMA synchronous=FULL")
         _retry(lambda: self.db.executescript(SCHEMA))
         # FTS first: a migration may reference it (v3 backfills fts_map from the FTS rows).
         self.trigram = _retry(self._make_fts)
@@ -424,10 +441,14 @@ class Store:
         """The configured embedding model, or None when it is off (not set, failed, or switched off here)."""
         return embed.model_name() if self.embedding else None
 
-    def _vec_put(self, src: str, ref: str, scope: str, text: str) -> None:
-        if not self._embed_model():
-            return
-        vec = embed.embed(text)
+    def _prepare_vector(self, text: str) -> Optional[bytes]:
+        # A slow local model must not own SQLite's single writer slot. Nested
+        # callers can keep their atomic write; the optional vector is skipped.
+        if self.db.in_transaction or not self._embed_model():
+            return None
+        return embed.embed(text)
+
+    def _vec_put(self, src: str, ref: str, scope: str, vec: Optional[bytes]) -> None:
         if vec is not None:
             self.db.execute("INSERT OR REPLACE INTO vectors VALUES(?,?,?,?)", (src, ref, scope, vec))
 
@@ -721,7 +742,8 @@ class Store:
         if row is None:
             return None
         sha = row["sha"]
-        with self.db:
+        vector = self._prepare_vector(f"{row['path']}\n{summary}")
+        with write_transaction(self.db):
             # The symbol hashes travel with the summary, so a later edit can be described as "these two
             # functions changed" instead of "stale".
             self.db.execute(
@@ -732,7 +754,7 @@ class Store:
             # Every checkout holding identical content gets the summary too.
             for r in self.db.execute("SELECT root, path, outline FROM files WHERE sha=?", (sha,)).fetchall():
                 self._fts_put("file", r["path"], r["root"], self._file_text(r["path"], r["outline"], sha))
-            self._vec_put("summary", sha, "*", f"{row['path']}\n{summary}")
+            self._vec_put("summary", sha, "*", vector)
             # The card carries the summary, so its vector is rebuilt on the next embedding pass.
             self.db.execute("DELETE FROM card_vectors WHERE sha=?", (sha,))
         return sha
@@ -813,7 +835,8 @@ class Store:
                 raise ValueError("outcome, context, steps, and evidence are only valid for experience notes")
             steps = []
         refs = self._make_refs(project, files or [])
-        with self.db:
+        vector = self._prepare_vector(f"{title}\n{body}\n{context}\n{' '.join(steps or [])}\n{evidence}")
+        with write_transaction(self.db):
             now = time.time()
             cur = self.db.execute(
                 "INSERT INTO notes(project, kind, title, body, author, refs, created_at, updated_at, "
@@ -830,8 +853,7 @@ class Store:
                                 (nid, supersedes, project.key))
                 # Keep the old row indexed. Default search filters it out; an `as_of` search can still
                 # retrieve the version that was current before this replacement.
-            self._vec_put("note", str(nid), project.key,
-                          f"{title}\n{body}\n{context}\n{' '.join(steps or [])}\n{evidence}")
+            self._vec_put("note", str(nid), project.key, vector)
         return nid
 
     @staticmethod
@@ -1427,7 +1449,7 @@ class Store:
         if not actor or len(actor) > 120:
             raise ValueError("task actor must contain 1–120 characters")
         now = time.time()
-        with self.db:
+        with write_transaction(self.db):
             count = self.db.execute("SELECT count(*) FROM tasks WHERE project=?", (project.key,)).fetchone()[0]
             if count >= self.TASK_MAX_PER_PROJECT:
                 raise ValueError(f"project task limit reached ({self.TASK_MAX_PER_PROJECT})")
@@ -1528,7 +1550,7 @@ class Store:
         if action not in ("start", "block", "report", "verify", "reopen", "assign"):
             raise ValueError("task action must be start, block, report, verify, reopen, or assign")
         now = time.time()
-        with self.db:
+        with write_transaction(self.db):
             row = self.db.execute("SELECT * FROM tasks WHERE project=? AND id=?",
                                   (project.key, int(task_id))).fetchone()
             if row is None:
@@ -2092,14 +2114,21 @@ class Store:
 
 
 def _retry(fn, attempts: int = 50):
-    """Run fn, retrying on 'database is locked' with short random sleeps (up to ~5 s)."""
+    """Retry startup lock races for 5s, without multiplying full SQLite busy waits.
+
+    An individual call may consume its connection's 10s timeout. Once the retry
+    budget has elapsed, that error is returned instead of waiting another 49 times.
+    Never use this helper to replay partially executed application transactions.
+    """
+    deadline = time.monotonic() + 5
     for i in range(attempts):
         try:
             return fn()
         except sqlite3.OperationalError as e:
-            if "locked" not in str(e) or i == attempts - 1:
+            remaining = deadline - time.monotonic()
+            if "locked" not in str(e) or i == attempts - 1 or remaining <= 0:
                 raise
-            time.sleep(0.02 + random.random() * 0.1)
+            time.sleep(min(remaining, 0.02 + random.random() * 0.1))
 
 
 def _agent_hint(agent: Optional[str] = None, project: Optional[Project] = None,

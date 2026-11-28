@@ -283,6 +283,17 @@ def cmd_whoami(args) -> int:
     return 0
 
 
+def cmd_collaborate(args) -> int:
+    session = _session(args)
+    with closing(session.store):
+        try:
+            print(session.collaborate(args.action, args.task_id, args.mode, args.member, args.lead))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    return 0
+
+
 def cmd_sessions(args) -> int:
     """Which sessions are alive on this project (a brief is the heartbeat), and the state of one."""
     s = _session(args)
@@ -1046,7 +1057,7 @@ def cmd_config(args) -> int:
     print(f"""# Claude Code (user scope, all projects)
 claude mcp add memdex --scope user -e MEMDEX_AGENT={agent} -- {exe} serve
 
-# Any MCP client (Claude Desktop, Cursor, Codex, DeepSeek harness, ...): mcpServers entry
+# Any MCP client (Antigravity ~/.gemini/config/mcp_config.json, Claude Desktop, Cursor, Codex, DeepSeek, ...):
 {json.dumps({"mcpServers": {"memdex": {"command": exe, "args": ["serve"], "env": {"MEMDEX_AGENT": agent}}}}, indent=2)}
 
 # Claude Code SessionStart hook (~/.claude/settings.json): injects the brief automatically
@@ -1092,6 +1103,18 @@ def cmd_stats(args) -> int:
     print(f"handoffs: {hp['written']} written ({hp['auto']} drafted automatically)  "
           f"shown to another agent {hp['other_agent']}  resumed by the same agent later {hp['later_session']}  "
           f"(of {hp['tracked']} tracked)")
+    projects_seen = q("SELECT count(DISTINCT project) FROM sessions")
+    agents_seen = {
+        (row[0] or "").split("@", 1)[0].lower()
+        for row in st.db.execute("SELECT DISTINCT agent FROM sessions WHERE agent <> ''")
+        if (row[0] or "").split("@", 1)[0].lower() not in ("", "studio-user", "workspace")
+    }
+    tasks_total = q("SELECT count(*) FROM tasks")
+    tasks_verified = q("SELECT count(*) FROM tasks WHERE status='verified'")
+    tasks_open = q("SELECT count(*) FROM tasks WHERE status NOT IN ('verified', 'self_verified')")
+    print(f"coordination: {projects_seen} project(s)  {len(agents_seen)} agent family(ies)"
+          f"{' (' + ', '.join(sorted(agents_seen)[:6]) + ')' if agents_seen else ''}  "
+          f"tasks {tasks_total} ({tasks_open} open, {tasks_verified} peer-verified)")
     print(f"ranking: {cold} note(s) below the cold line — still stored and searchable, out of the brief budget")
     # Whether the vector ranking earns its keep: searches it took part in, and results only it found.
     ss = st.search_stats()
@@ -1152,29 +1175,17 @@ def cmd_bench(args) -> int:
 
 
 def cmd_backup(args) -> int:
-    """A consistent snapshot of the database — the read-only replica for outages and rollbacks.
-
-    VACUUM INTO produces a defragmented, transactionally consistent copy even while other agents are
-    writing (WAL). The snapshot opens with `--db <file>` (opened read-only) so reads keep working when
-    the primary is locked, being migrated, or held by a build with a newer schema.
-    """
-    s = _session(args)
-    target_dir = args.to or os.path.join(os.path.dirname(s.store.path), "backups")
+    """A verified, consistent offline snapshot; no Store initialization of the source."""
+    from .database import backup_database
     try:
-        os.makedirs(target_dir, exist_ok=True)
-    except OSError as e:
-        print(f"cannot create {target_dir}: {e}")
-        return 2
-    target = os.path.join(target_dir, f"memdex-{time.strftime('%Y%m%d-%H%M%S')}.db")
-    try:
-        with s.store.db:
-            s.store.db.execute("VACUUM INTO ?", (target,))
-    except sqlite3.Error as e:
+        result = backup_database(args.db or default_path(), args.to or None)
+    except (sqlite3.Error, OSError, ValueError) as e:
         print(f"backup failed: {e}")
         return 2
-    size = os.path.getsize(target)
-    print(f"backup: {target} ({size // 1024:,} KB, schema v{s.store.schema_version}). "
-          f"Use it read-only with --db {target}.")
+    target = result['path']
+    print(f"backup: {target} ({result['bytes'] // 1024:,} KB, schema v{result['schema']}, integrity ok). "
+          f'Inspect read-only: memdex board --db "{target}". '
+          "Other commands with --db may write; this is an offline snapshot, not a live replica.")
     return 0
 
 
@@ -1225,6 +1236,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         return sp
 
     add("serve", cmd_serve, "run the MCP server on stdio")
+    sp = add("collaborate", cmd_collaborate, "task collaboration modes and exact session roles")
+    sp.add_argument("action", nargs="?", default="modes", choices=["modes", "set", "status"])
+    sp.add_argument("--task-id", type=int)
+    sp.add_argument("--mode", choices=["direct", "supervisor", "roundtable", "review"])
+    sp.add_argument("--member", action="append", default=[], help="exact route; repeat for each member")
+    sp.add_argument("--lead", help="lead, author or recorder's route")
     sp = add("board", board.run, "see this project's sessions, task tree and exchanged messages")
     mode = sp.add_mutually_exclusive_group()
     mode.add_argument("--watch", action="store_true", help="refresh every two seconds until Ctrl+C")
@@ -1310,6 +1327,17 @@ def main(argv: Optional[list[str]] = None) -> int:
              "open a new session for an agent that has work waiting and no live one")
     sp.add_argument("--command", default="", help="the command to launch (runs with MEMDEX_AGENT set)")
     sp.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
+    from . import collector
+    sp = add("collect", collector.cli, "collect local AI conversations into project memory with Ollama")
+    sp.add_argument("collect_action", choices=("status", "models", "configure", "run"), nargs="?", default="status")
+    sp.add_argument("--model", default=None, help="installed Ollama model; no cloud requests")
+    sp.add_argument("--interval", type=int, default=None, help="seconds between automatic runs (minimum 300)")
+    sp.add_argument("--max-chunks", type=int, default=None, help="model calls per run (1–5)")
+    enabled = sp.add_mutually_exclusive_group()
+    enabled.add_argument("--enable", dest="enabled", action="store_true", default=None)
+    enabled.add_argument("--disable", dest="enabled", action="store_false")
+    sp.add_argument("--due", action="store_true", help="run only if enabled and the saved interval has elapsed")
+    sp.add_argument("--query", default="", help="status: search this project's saved memories")
     sp = add("import", cmd_import, "read AGENTS.md / CLAUDE.md into notes (cold start)")
     sp.add_argument("files", nargs="*", help="files to import (default: AGENTS.md, CLAUDE.md, CONTRIBUTING.md)")
     sp = add("skills", cmd_skills, "skills shared by every agent on this machine")
@@ -1354,8 +1382,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp = add("review", cmd_review, "ask an AI to review explicit project files and reply to this chat")
     sp.add_argument("question")
     sp.add_argument("--files", nargs="+", required=True, help="explicit project text files to send to the reviewer")
-    sp.add_argument("--provider", choices=("claude", "deepseek", "qwen", "ollama", "antigravity"), default="claude")
-    sp.add_argument("--model", default="", help="DeepSeek, Antigravity or installed Ollama model; omit for Claude")
+    sp.add_argument("--provider", choices=("claude", "deepseek", "qwen", "ollama", "gemini", "antigravity"), default="claude")
+    sp.add_argument("--model", default="", help="DeepSeek, Gemini, Antigravity or installed Ollama model; omit for Claude")
     sp.add_argument("--task", type=int, required=True, help="open task in this project")
     sp.add_argument("--request-key", default="", help="reuse on retry; omit to deduplicate identical input")
     sp = add("review-status", cmd_review_status, "read a saved review from its originating chat")
@@ -1435,7 +1463,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="also drop notes/messages/claims/cursors of missing projects (destructive)")
     sp.add_argument("--no-vacuum", action="store_true", help="skip VACUUM after pruning")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
-    sp = add("backup", cmd_backup, "snapshot the database — the read-only replica for outages and rollbacks")
+    sp = add("backup", cmd_backup, "create and verify an offline database snapshot for recovery")
     sp.add_argument("--to", default="", help="directory for the snapshot (default: ~/.memdex/backups)")
 
     args = p.parse_args(argv)

@@ -144,3 +144,32 @@ class StudioChatsTests(unittest.TestCase):
                 studio.dispatch("read", {"endpoint":endpoint, "token":current["token"]})
             with self.assertRaises(ValueError):
                 studio.dispatch("read", {"endpoint":endpoint,"token":second["token"]})
+
+    def test_antigravity_and_gemini_local_chats(self):
+        ag_home = self.root / "antigravity"
+        gem_home = self.root / "gemini"
+        uid1, uid2 = str(uuid4()), str(uuid4())
+        ag_file = ag_home / "brain" / uid1 / ".system_generated" / "logs" / "transcript.jsonl"
+        ag_file.parent.mkdir(parents=True)
+        ag_file.write_text(
+            line({"type": "USER_INPUT", "cwd": str(self.a), "content": "Antigravity 질문", "created_at": "2026-11-20T10:00:00Z"}) +
+            line({"type": "PLANNER_RESPONSE", "content": "Antigravity 답변", "created_at": "2026-11-20T10:00:05Z"}),
+            encoding="utf-8",
+        )
+        gem_file = gem_home / "tmp" / "proj1" / "chats" / ("session-" + uid2 + ".json")
+        gem_file.parent.mkdir(parents=True)
+        gem_file.write_text(json.dumps({
+            "cwd": str(self.a),
+            "messages": [
+                {"type": "user", "content": "Gemini 질문", "timestamp": "2026-11-20T11:00:00Z"},
+                {"type": "gemini", "content": "Gemini 답변", "timestamp": "2026-11-20T11:00:04Z"},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+        chats = LocalChats(self.codex, self.claude, antigravity=ag_home, gemini=gem_home)
+        items = {r["id"]: r for r in chats.listing(self.key)}
+        self.assertIn("antigravity:" + uid1, items)
+        self.assertIn("gemini:" + uid2, items)
+        self.assertEqual([m["text"] for m in chats.page(self.key, "antigravity:" + uid1)["messages"]],
+                         ["Antigravity 질문", "Antigravity 답변"])
+        self.assertEqual([m["text"] for m in chats.page(self.key, "gemini:" + uid2)["messages"]],
+                         ["Gemini 질문", "Gemini 답변"])

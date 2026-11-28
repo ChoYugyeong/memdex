@@ -13,9 +13,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from .assigned_wake import child_env
 
-PROVIDERS = ("claude", "deepseek", "qwen", "ollama", "antigravity")
+PROVIDERS = ("claude", "deepseek", "qwen", "ollama", "gemini", "antigravity")
 LABELS = {"claude": "Claude", "deepseek": "DeepSeek", "qwen": "Qwen", "ollama": "Ollama",
-          "antigravity": "Antigravity"}
+          "gemini": "Gemini", "antigravity": "Antigravity"}
 OLLAMA_URL = "http://127.0.0.1:11434"
 OLLAMA_CONTEXT = 16384
 OLLAMA_INPUT_BYTES = 12000
@@ -23,7 +23,7 @@ OLLAMA_INPUT_BYTES = 12000
 
 def selection(provider, model):
     if provider not in PROVIDERS:
-        raise ValueError("provider must be claude, deepseek, qwen, ollama or antigravity")
+        raise ValueError("provider must be claude, deepseek, qwen, ollama, gemini or antigravity")
     if not isinstance(model, str) or len(model) > 120 or any(c.isspace() for c in model):
         raise ValueError("model must be a name without whitespace, at most 120 characters")
     if provider == "claude" and model:
@@ -31,7 +31,7 @@ def selection(provider, model):
     if provider == "ollama" and not model:
         raise ValueError("ollama requires an installed model name")
     return model or {"claude": "", "deepseek": "deepseek-flash", "qwen": "qwen2.5",
-                     "antigravity": "gemini-4-neon"}.get(provider, "")
+                     "gemini": "gemini-4-hydrogen", "antigravity": "gemini-4-hydrogen"}.get(provider, "")
 
 
 def deepseek_command():
@@ -152,13 +152,16 @@ def check_ollama(model, prompt):
         raise ValueError(f"Ollama model {model!r} is not installed; choose an installed model")
 
 
-def run_ollama(payload, model, system, timeout):
+def run_ollama(payload, model, system, timeout, *, output_format=None):
     try:
         prompt = system + "\n\n" + payload
         check_ollama(model, prompt)
-        event = local_json("/api/generate", {"model": model, "system": system, "prompt": payload,
+        request = {"model": model, "system": system, "prompt": payload,
                            "stream": False, "think": False, "keep_alive": "1m",
-                           "options": {"temperature": 0, "num_ctx": OLLAMA_CONTEXT, "num_predict": 2048}}, timeout)
+                           "options": {"temperature": 0, "num_ctx": OLLAMA_CONTEXT, "num_predict": 2048}}
+        if output_format is not None:
+            request["format"] = output_format
+        event = local_json("/api/generate", request, timeout)
         if not isinstance(event, dict) or event.get("done") is not True:
             return "failed", "Ollama did not confirm completion."
         return answer(event.get("response"), event.get("done_reason") == "length")

@@ -1,7 +1,7 @@
 """A local operator's project-wide view of Memdex coordination."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager, ExitStack
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import zip_longest
@@ -17,6 +17,7 @@ import unicodedata
 from . import project as projects
 from .store import default_path
 from .tools import render_task_tree
+from .database import read_connection as read_db
 
 
 @dataclass
@@ -26,21 +27,6 @@ class Snapshot:
     routes: dict = field(default_factory=dict)
     messages: list = field(default_factory=list)
     message_tasks: dict = field(default_factory=dict)
-
-
-@contextmanager
-def read_db(path):
-    path = Path(path)
-    if path.is_symlink():
-        raise ValueError("refusing to open a symlinked Memdex database path")
-    if not path.exists():
-        yield None
-        return
-    # Opening a Store would initialize or migrate the DB. The board also works before the first writer.
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
-        yield db
 
 
 def snapshot(path, project, limit, message_id=None, *, before=None, thread=False, task_links=False):

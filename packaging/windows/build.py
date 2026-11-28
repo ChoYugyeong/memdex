@@ -5,6 +5,7 @@ Run with Windows CPython 3.10+ and pip: python packaging/windows/build.py dist/M
 import argparse
 import hashlib
 from importlib.metadata import distribution
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 import zipfile
 
 from pip._vendor.packaging.requirements import Requirement
@@ -44,6 +46,48 @@ def include_dependencies(name, target, included):
             include_dependencies(req.name, target, included)
 
 
+def copy_sqlite_runtime(runtime):
+    """Pin and verify upstream SQLite; never modify the build machine's Python."""
+    pin_path = Path(__file__).with_name("sqlite-runtime.json")
+    pin = json.loads(pin_path.read_text(encoding="utf-8"))
+    if platform.machine().lower() not in ("amd64", "x86_64") or sys.maxsize <= 2**32:
+        raise SystemExit("The pinned SQLite runtime requires Windows x64 CPython.")
+    cache = REPO / "dist/dependencies" / pin["url"].rsplit("/", 1)[1]
+    if cache.exists():
+        data = cache.read_bytes()
+    else:
+        with urllib.request.urlopen(pin["url"], timeout=60) as response:
+            data = response.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024 or hashlib.sha3_256(data).hexdigest() != pin["sha3_256"]:
+        raise SystemExit("SQLite download SHA3-256 mismatch; runtime was not installed.")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        # Extract only the named library, never arbitrary archive paths.
+        info = archive.getinfo("sqlite3.dll")
+        if info.file_size > 16 * 1024 * 1024:
+            raise SystemExit("Unexpected SQLite DLL size.")
+        payload = archive.read(info)
+    if not cache.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with cache.open("xb") as stream:
+            stream.write(data)
+    target = runtime / "DLLs/sqlite3.dll"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+    copy_file(pin_path, runtime / "sqlite-runtime.json")
+    return pin
+
+
+def check_sqlite_runtime(runtime, pin):
+    """Exercise the actual relocated DLL and the FTS5/JSON features Memdex uses."""
+    code = ("import sqlite3; "
+            f"assert sqlite3.sqlite_version == {pin['version']!r}, sqlite3.sqlite_version; "
+            "db=sqlite3.connect(':memory:'); "
+            "db.execute(\"CREATE VIRTUAL TABLE t USING fts5(body, tokenize='trigram')\"); "
+            "assert db.execute(\"SELECT json_extract('{\\\"x\\\":1}', '$.x')\").fetchone()[0] == 1; "
+            "db.close()")
+    subprocess.run([str(runtime / "python.exe"), "-I", "-B", "-c", code], cwd=runtime, check=True)
+
+
 def copy_runtime(runtime):
     base = Path(sys.base_prefix)
     tag = f"python{sys.version_info.major}{sys.version_info.minor}"
@@ -54,6 +98,7 @@ def copy_runtime(runtime):
     for file in (base / "DLLs").iterdir():
         if file.suffix.lower() in (".dll", ".pyd"):
             copy_file(file, runtime / "DLLs" / file.name)
+    sqlite_pin = copy_sqlite_runtime(runtime)
     # Import from this bundle even when another Python or PYTHONPATH is configured.
     (runtime / (tag + "._pth")).write_text("Lib\nDLLs\nLib/site-packages\n", encoding="ascii")
     for item in (base / "Lib").iterdir():
@@ -68,6 +113,7 @@ def copy_runtime(runtime):
     for file in (REPO / "memdex").glob("*.py"):
         copy_file(file, packages / "memdex" / file.name)
     shutil.copytree(REPO / "memdex/board_assets", packages / "memdex/board_assets")
+    check_sqlite_runtime(runtime, sqlite_pin)
     return packages
 
 
@@ -94,9 +140,10 @@ def electron_app(output):
     shutil.copytree(binaries, output, ignore=shutil.ignore_patterns("default_app.asar"))
     (output / "electron.exe").rename(output / "Memdex-Studio.exe")
     app = output / "resources/app"
-    for name in ("package.json", "main.cjs", "preload.cjs", "backend.cjs", "terminals.cjs", "studio.js", "chats.js", "compose.js", "studio.css"):
+    for name in ("package.json", "main.cjs", "preload.cjs", "backend.cjs", "terminals.cjs", "studio.js", "chats.js", "collaboration.js", "compose.js", "memory.js", "organize.js", "studio.css", "conversation.css"):
         copy_file(studio / name, app / name)
     shutil.copytree(studio / "fonts", app / "fonts")
+    shutil.copytree(REPO / "skills/memdex", app / "skills/memdex")
     for name in ("@xterm/xterm", "@xterm/addon-fit", "node-pty"):
         source, target = modules / name, app / "node_modules" / name
         copy_file(source / "package.json", target / "package.json")

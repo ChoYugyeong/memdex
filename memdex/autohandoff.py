@@ -36,7 +36,8 @@ DEFAULT_WINDOW = 12 * 3600.0
 # A long transcript is read as its head (the request) plus its tail (the outcome and recent edits).
 HEAD_BYTES = 1 << 20
 TAIL_BYTES = 16 << 20
-EDIT_TOOLS = {"edit", "write", "multiedit", "notebookedit", "str_replace_editor", "apply_patch", "patch"}
+EDIT_TOOLS = {"edit", "write", "multiedit", "notebookedit", "str_replace_editor", "apply_patch", "patch",
+              "edit_file", "write_file", "replace_file_content", "multi_replace_file_content"}
 OPEN_STATES = ("in_progress", "blocked", "reported", "todo")
 # Besides its own project, a session's draft goes to at most this many other repositories it edited.
 MAX_OTHER_PROJECTS = 3
@@ -113,7 +114,7 @@ def _lines(path: str):
 
 
 def read_transcript(path: str, project: Project) -> dict[str, Any]:
-    """What a Claude Code style JSONL transcript says happened. Tolerant: unknown shapes are skipped.
+    """What a Claude Code, Codex or Antigravity JSONL transcript says happened. Tolerant: unknown shapes are skipped.
 
     `edited` maps each absolute path the agent's edit tools wrote to the time of its latest edit; a
     relative path is taken from the session's project. Which project a path belongs to is `targets`' job.
@@ -122,6 +123,15 @@ def read_transcript(path: str, project: Project) -> dict[str, Any]:
     if not path or not os.path.isfile(path):
         return out
     edited: dict[str, float] = out["edited"]
+
+    def _record_target(raw_target: Any, at: float) -> None:
+        target = str(raw_target or "").strip().strip('"')
+        if not target:
+            return
+        if not os.path.isabs(target):
+            target = os.path.join(project.root, target)
+        edited[os.path.normpath(target)] = at
+
     try:
         for raw in _lines(path):
             try:
@@ -130,13 +140,73 @@ def read_transcript(path: str, project: Project) -> dict[str, Any]:
                 continue
             if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta"):
                 continue
-            at = _stamp(row.get("timestamp")) or 0.0
+            at = _stamp(row.get("timestamp") or row.get("created_at")) or 0.0
             if out["started_at"] is None and at:
                 out["started_at"] = at
+            row_type = row.get("type")
+            # Antigravity JSONL transcript steps (`USER_INPUT` / `PLANNER_RESPONSE`).
+            if row_type == "USER_INPUT":
+                text = _prompt_text(_text_of(row.get("content")))
+                if text:
+                    out["prompts"].append((at, text[:400]))
+                continue
+            if row_type == "PLANNER_RESPONSE":
+                text = _text_of(row.get("content")).strip()
+                if text:
+                    out["last"] = text
+                for call in row.get("tool_calls") if isinstance(row.get("tool_calls"), list) else []:
+                    if not isinstance(call, dict):
+                        continue
+                    name = str(call.get("name") or "").lower()
+                    if name not in EDIT_TOOLS:
+                        continue
+                    args = call.get("arguments") or call.get("args") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = {}
+                    if isinstance(args, dict):
+                        _record_target(args.get("Path") or args.get("TargetFile") or args.get("file_path") or args.get("path"), at)
+                continue
+            # Codex JSONL rollout steps (`response_item`).
+            if row_type == "response_item":
+                payload = row.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                if payload.get("type") == "message":
+                    role = payload.get("role")
+                    blocks = payload.get("content")
+                    parts = ([blocks] if isinstance(blocks, str) else
+                             [str(b.get("text") or "") for b in (blocks or [])
+                              if isinstance(b, dict) and b.get("type") in ("text", "input_text", "output_text")])
+                    text = "\n".join(p for p in parts if p).strip()
+                    if role == "user":
+                        prompt = _prompt_text(text)
+                        if prompt:
+                            out["prompts"].append((at, prompt[:400]))
+                    elif role == "assistant" and text:
+                        out["last"] = text
+                elif payload.get("type") in ("function_call", "custom_tool_call"):
+                    name = str(payload.get("name") or "").lower()
+                    if name in EDIT_TOOLS:
+                        raw_args = payload.get("arguments") or payload.get("input") or ""
+                        if isinstance(raw_args, str):
+                            try:
+                                parsed = json.loads(raw_args)
+                            except ValueError:
+                                parsed = None
+                            if isinstance(parsed, dict):
+                                _record_target(parsed.get("file_path") or parsed.get("path"), at)
+                            else:
+                                for m in re.finditer(r"^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$", raw_args, re.M):
+                                    _record_target(m.group(1), at)
+                continue
+            # Claude Code JSONL transcript steps.
             msg = row.get("message")
             if not isinstance(msg, dict):
                 continue
-            kind, content = row.get("type") or msg.get("role"), msg.get("content")
+            kind, content = row_type or msg.get("role"), msg.get("content")
             if kind == "user":
                 text = _prompt_text(_text_of(content))
                 if text:
@@ -151,12 +221,7 @@ def read_transcript(path: str, project: Project) -> dict[str, Any]:
                     if str(block.get("name") or "").lower() not in EDIT_TOOLS:
                         continue
                     args = block.get("input") if isinstance(block.get("input"), dict) else {}
-                    target = str(args.get("file_path") or args.get("path") or "").strip().strip('"')
-                    if not target:
-                        continue
-                    if not os.path.isabs(target):
-                        target = os.path.join(project.root, target)
-                    edited[os.path.normpath(target)] = at
+                    _record_target(args.get("file_path") or args.get("path"), at)
     except OSError:
         pass
     return out
