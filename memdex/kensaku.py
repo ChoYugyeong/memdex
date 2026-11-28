@@ -28,7 +28,8 @@ def command() -> Optional[str]:
 
 def _run(args: list[str], timeout: float) -> Optional[str]:
     try:
-        r = subprocess.run(args, capture_output=True, timeout=timeout)
+        r = subprocess.run(args, capture_output=True, timeout=timeout,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:  # 3 = no index yet; 2 = usage

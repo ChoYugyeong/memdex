@@ -26,6 +26,9 @@ def git(args: list[str], cwd: str) -> Optional[str]:
     try:
         r = subprocess.run(
             ["git", *args], cwd=cwd, capture_output=True, timeout=15,
+            # pythonw callers (scheduled wake checks) would otherwise flash a
+            # console window per git call when Windows Terminal is the default.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return None
