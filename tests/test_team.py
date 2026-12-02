@@ -77,6 +77,67 @@ class BriefTests(TeamBase):
         self.assertNotIn("your role", other)
 
 
+class GuideTests(TeamBase):
+    def note(self, project=None):
+        return self.store.add_note(project or self.project, "decision", "how the reviewer passes work",
+                                   "run the suite; cite the failing line", "teammate")
+
+    def test_the_brief_points_the_seat_holder_at_its_guide_note(self):
+        guide = self.note()
+        self.assertEqual(self.seat_guide("reviewer", "deepseek", guide, does="code review")["guide"], guide)
+        mine = render_brief(self.store, self.project, "deepseek@fixture")
+        self.assertIn(f"your role: reviewer (code review) [guide: note({guide})]", mine)
+        self.assertNotIn("guide:", render_brief(self.store, self.project, "codex@fixture"))
+        self.assertIn(f"guide: note #{guide}", team.render(self.store.db, self.project.key))
+
+    def test_a_guide_must_be_a_live_note_of_this_project(self):
+        elsewhere = self.note(self.new_project("other"))
+        self.new_project("third")
+        for bad in (elsewhere, 9999, -1, "7", True):
+            with self.assertRaises(ValueError, msg=bad):
+                self.seat_guide("reviewer", "gpt", bad)
+        with self.assertRaises(ValueError):
+            self.seat_guide("reviewer", "gpt", elsewhere, project=team.GLOBAL)
+        self.assertEqual(team.roster(self.store.db, self.project.key), {})
+
+    def test_an_archived_guide_stops_being_shown_and_setting_the_seat_again_clears_it(self):
+        guide = self.note()
+        self.seat_guide("reviewer", "gpt", guide)
+        self.store.db.execute("UPDATE notes SET archived=1 WHERE id=?", (guide,))
+        self.assertEqual(team.roster(self.store.db, self.project.key)["reviewer"]["guide"], 0)
+        self.store.db.execute("UPDATE notes SET archived=0 WHERE id=?", (guide,))
+        self.assertEqual(team.roster(self.store.db, self.project.key)["reviewer"]["guide"], guide)
+        self.seat("reviewer", "gpt")
+        self.assertEqual(team.roster(self.store.db, self.project.key)["reviewer"]["guide"], 0)
+
+    def test_a_roster_written_by_0_6_0_is_read_and_then_upgraded_in_place(self):
+        with self.store.db:
+            self.store.db.execute(
+                "CREATE TABLE team_roles (project TEXT NOT NULL, role TEXT NOT NULL, agent TEXT NOT NULL, "
+                "model TEXT NOT NULL DEFAULT '', does TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, "
+                "PRIMARY KEY(project, role))")
+            self.store.db.execute("INSERT INTO team_roles VALUES(?,?,?,?,?,?)",
+                                  (self.project.key, "pm", "claude", "opus-5.5", "plans", 1.0))
+        self.assertEqual(team.roster(self.store.db, self.project.key)["pm"]["guide"], 0)
+        self.assertIn("pm=claude (opus-5.5)", render_brief(self.store, self.project, "claude@fixture"))
+        guide = self.note()
+        self.seat_guide("reviewer", "gpt", guide)
+        seats = team.roster(self.store.db, self.project.key)
+        self.assertEqual((seats["pm"]["model"], seats["pm"]["guide"], seats["reviewer"]["guide"]),
+                         ("opus-5.5", 0, guide))
+
+    def test_a_launched_chat_is_told_its_seats_guide_note(self):
+        guide = self.note()
+        self.seat_guide("reviewer", "gpt", guide, does="code review")
+        self.by_role("reviewer", "gpt")
+        self.dispatch()
+        self.assertEqual(self.child.call_args.args[-1][0]["role"],
+                         {"name": "reviewer", "does": "code review", "guide_note": guide})
+
+    def seat_guide(self, role, agent, guide, does="", project=None):
+        return team.set_role(self.store.db, project or self.project.key, role, agent, "", does, guide)
+
+
 class TaskOwnerTests(TeamBase):
     def test_role_owner_resolves_to_the_agent_and_remembers_the_seat(self):
         self.seat("reviewer", "gpt", "gpt-6.2-astra")
@@ -193,6 +254,18 @@ class CliTests(TeamBase):
         with redirect_stdout(out), redirect_stderr(err):
             code = cli.main(["--db", watch.MEMDEX_DB, "team", *argv, "--path", self.project.root])
         return code, out.getvalue(), err.getvalue()
+
+    def test_set_with_a_guide_note(self):
+        guide = self.store.add_note(self.project, "decision", "review rules", "cite evidence", "teammate")
+        code, out, _ = self.run_cli("set", "reviewer", "gpt", "--guide", str(guide))
+        self.assertEqual((code, out.strip()), (0, f"reviewer = gpt, guide: note #{guide}"))
+        self.assertIn(f"guide: note #{guide}", self.run_cli()[1])
+        code, _, err = self.run_cli("set", "reviewer", "gpt", "--guide", "9999")
+        self.assertEqual(code, 1)
+        self.assertIn("no note #9999 in this project", err)
+        code, _, err = self.run_cli("set", "reviewer", "gpt", "--guide", str(guide), "--global")
+        self.assertEqual(code, 1)
+        self.assertIn("machine-wide role cannot have a guide", err)
 
     def test_set_list_and_remove(self):
         code, out, _ = self.run_cli("set", "reviewer", "deepseek", "--model", "deepseek-v4.1-flash", "--does", "code review")

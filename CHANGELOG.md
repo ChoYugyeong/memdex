@@ -58,6 +58,14 @@ All notable changes to memdex are listed here. The format follows
 - Fixed Memdex Studio keyboard shortcuts (`Ctrl+K`, `Ctrl+Shift+P`, `F1`, `Ctrl+Shift+S`, `Ctrl+M`, `Ctrl+B`, `Ctrl+N`, ``Ctrl+` ``, `Ctrl+J`, `Ctrl+Shift+O`, `Ctrl+Shift+F`, `Ctrl+/`, `Alt+1`/`Alt+2`) under Korean/non-ASCII IME layouts by matching physical key `e.code` in capture phase, turning Welcome & status-bar shortcut pills into clickable quick actions, guarding `:auto` starter prompts on multi-AI/large repos, and adding `packaging/windows/install-studio.ps1` for stable Desktop & Start Menu shortcuts.
 - `LocalChats.refresh()` now tolerates unreadable IDE session directories (`OSError` / `PermissionError`)
   instead of failing project group enumeration.
+- **The board and Studio show the team.** The explorer gains a Team section: each role with its agent, model
+  and the number of open tasks still held through that seat. Selecting a seat filters the messages to those
+  tasks and shows what the role does, its guide note and whether memdex starts the agent itself.
+- **A seat can point at its instructions.** `memdex team set ROLE AGENT --guide NOTE_ID` links a role to a
+  note in the project. The holder's brief gains `[guide: note(ID)]` after its role, `memdex team` lists it,
+  and a chat the dispatcher starts for that seat is told the note id. The note is read on demand with
+  `note(id)`, so the brief grows by one id, and a guide whose note was archived is no longer shown.
+  A roster written by 0.6.0 gains the column on its next write. No new MCP tool.
 
 ## [0.6.0] - 2026-11-28
 
