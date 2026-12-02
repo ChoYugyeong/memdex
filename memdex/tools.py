@@ -867,9 +867,18 @@ class Session:
 
     def post(self, message: str, to: str = "", task_id: Optional[int] = None,
              reply_to: Optional[int] = None, group: bool = False,
-             request_key: Optional[str] = None) -> str:
+             request_key: Optional[str] = None, reply_within: Optional[int] = None) -> str:
         if not message.strip():
             return "message is empty; nothing posted."
+        reply_by = None
+        if reply_within is not None:
+            try:
+                reply_within = int(reply_within)
+            except (TypeError, ValueError):
+                return "reply_within must be a whole number of minutes."
+            if not 1 <= reply_within <= 10080:
+                return "reply_within must be between 1 minute and 10080 (one week)."
+            reply_by = time.time() + reply_within * 60
         original_body = message
         requested_task_id = task_id
         mailbox = self.chat_mailbox()
@@ -935,11 +944,14 @@ class Session:
             message = f"[task status at send]\n{context}\n\n{message}"
         mid = self.store.post(self.project, self.agent, message, to or None,
                               sender_route=route, recipient_route=exact, reply_to=reply_to,
-                              request_key=request_key, original_body=original_body, task_id=requested_task_id)
+                              request_key=request_key, original_body=original_body, task_id=requested_task_id,
+                              reply_by=reply_by)
+        expect = (f" Reply expected within {reply_within}m; if none arrives by then, your brief and the "
+                  "board will flag it (nothing is resent)." if reply_by else "")
         if exact:
-            return self._queued_message(mid, route, exact)
+            return self._queued_message(mid, route, exact) + expect
         if not to:
-            return f"posted #{mid} to everyone on this project."
+            return f"posted #{mid} to everyone on this project.{expect}"
         if _addressed_to(to.lower(), self.agent):
             # Two sessions sharing one MEMDEX_AGENT are indistinguishable, and inbox hides a message from
             # its own sender — which is the one silent way a message never arrives.
@@ -954,7 +966,7 @@ class Session:
         else:
             state = f"{to}'s last inbox read was {ago(last)}; it waits for the next one"
         note = f" {renamed} renamed itself {to}, so this went there" if renamed else ""
-        return f"posted #{mid} to {to}.{note} {state}."
+        return f"posted #{mid} to {to}.{note} {state}.{expect}"
 
     def _queued_message(self, mid, sender_route, recipient_route):
         from .reason_notify import notify
@@ -1257,8 +1269,11 @@ class Session:
                   "reply_to": {"type": "integer"}, "group": {"type": "boolean"},
                   "request_key": {"type": "string", "minLength": 1, "maxLength": 128,
                                   "pattern": "^[A-Za-z0-9._:-]+$",
-                                  "description": "reuse on a retry to get the original id"}},
-                 ["message"], self.post),
+                                  "description": "reuse on a retry to get the original id"},
+                  "reply_within": {"type": "integer", "minimum": 1, "maximum": 10080,
+                                   "description": "minutes you expect a reply in; past it an unanswered "
+                                                  "request is flagged in your brief and on the board"}},
+                 ["message"], self.post, advanced=("reply_within",)),
             Tool("inbox", "Unread messages from other agents; marks them read unless peek.",
                  {"peek": {"type": "boolean"},
                   "wait_secs": {"type": "number", "minimum": 0, "maximum": 25,
@@ -1509,6 +1524,14 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
     unread = store.unread_count(project, mailbox or agent)
     if unread:
         head.append(f"inbox: {unread} unread message(s) → call inbox")
+    # Requests this sender marked with a reply deadline that passed unanswered. Visibility only:
+    # nothing is resent, and deciding to nudge or reassign stays with the agent or the human.
+    overdue = store.awaiting_replies(project, agent, route=mailbox if mailbox != agent else None)
+    if overdue:
+        head.append("awaiting replies (deadline passed, no reply_to answer): " + "; ".join(
+            f"#{m['id']} to {m['to']} — {'read but unanswered' if m['read'] else 'not read'}"
+            f" (due {ago(m['reply_by'])})" for m in overdue[:3])
+            + (f" (+{len(overdue) - 3} more)" if len(overdue) > 3 else ""))
     seats = team.brief_line(store.db, project.key, agent)
     if seats:
         head.append(seats)

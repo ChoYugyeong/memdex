@@ -30,6 +30,7 @@ def _messages(data, full=False):
         recipient = row.get("recipient_route") or row["recipient"]
         message = {"id": row["id"], "time": row["created_at"], "from": sender, "to": recipient,
                    "reply": row.get("reply_to"), "task": data.message_tasks.get(row["id"]),
+                   "awaiting": data.awaiting.get(row["id"]),
                    "body": body if full else " ".join(body.split())[:240]}
         if full:
             message["context"] = context

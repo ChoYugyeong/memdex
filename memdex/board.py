@@ -15,7 +15,7 @@ import time
 import unicodedata
 
 from . import project as projects
-from .store import default_path
+from .store import _addressed_to, default_path
 from .tools import render_task_tree
 
 
@@ -26,6 +26,7 @@ class Snapshot:
     routes: dict = field(default_factory=dict)
     messages: list = field(default_factory=list)
     message_tasks: dict = field(default_factory=dict)
+    awaiting: dict = field(default_factory=dict)  # message id -> "not read" | "read, no reply"
 
 
 @contextmanager
@@ -78,6 +79,7 @@ def snapshot(path, project, limit, message_id=None, *, before=None, thread=False
             result.messages = [dict(row) for row in rows]
             if task_links:
                 result.message_tasks = _message_tasks(db, project.key, result.messages)
+            result.awaiting = _awaiting(db, project.key, result.messages)
         if message_id is None and before is None and "tasks" in tables:
             result.tasks = db.execute(
                 "SELECT id,parent_id,title,status,owner,blocker,criterion FROM tasks WHERE project=? "
@@ -86,6 +88,34 @@ def snapshot(path, project, limit, message_id=None, *, before=None, thread=False
             result.sessions = db.execute("SELECT agent,last_seen_at FROM sessions WHERE project=? "
                                          "ORDER BY last_seen_at DESC,agent", key).fetchall()
     return result
+
+
+def _awaiting(db, project_key, messages):
+    """Overdue requests in this page: reply_by passed with no reply. A pre-0.7 database has no
+    reply_by column, so rows simply lack the key and nothing is flagged."""
+    now = time.time()
+    flags = {}
+    for m in messages:
+        if not m.get("reply_by") or m["reply_by"] >= now:
+            continue
+        if db.execute("SELECT 1 FROM messages WHERE project=? AND reply_to=?",
+                      (project_key, m["id"])).fetchone():
+            continue
+        recipient = m.get("recipient_route") or m.get("recipient")
+        read = False
+        if recipient:
+            try:
+                rows = db.execute("SELECT agent,last_id FROM cursors WHERE project=?", (project_key,)).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+            for c in rows:
+                if c["last_id"] >= m["id"] and (
+                        c["agent"] == recipient if recipient.startswith("route:")
+                        else not c["agent"].startswith("route:") and _addressed_to(recipient, c["agent"])):
+                    read = True
+                    break
+        flags[m["id"]] = "read, no reply" if read else "not read"
+    return flags
 
 
 def message_content(body):
@@ -189,6 +219,8 @@ def _message_lines(data, message, full=False):
     meta = [f"#{message['id']}", _stamp(message["created_at"])]
     if message.get("reply_to") is not None:
         meta.append(f"reply to #{message['reply_to']}")
+    if message["id"] in data.awaiting:
+        meta.append(f"⚠ overdue: {data.awaiting[message['id']]}")
     # Task-tagged posts contain a ledger snapshot followed by the actual message. Display the
     # recorded tag, never infer an old post's task from the chat's current assignment.
     task, content, _ = message_content(body)

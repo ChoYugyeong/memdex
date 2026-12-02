@@ -279,6 +279,74 @@ class DeliveryTests(Base):
         self.assertIn("finite number", self.session("claude").inbox(notify_every=float("nan")))
 
 
+class ReplyDeadlineTests(Base):
+    """A sender may say when it expects a reply; silence becomes visible, nothing is resent."""
+
+    def overdue(self, mid):
+        with self.store.db:
+            self.store.db.execute("UPDATE messages SET reply_by=? WHERE id=?", (time.time() - 3600, mid))
+
+    def test_post_records_the_deadline_and_says_what_happens(self):
+        out = self.session("deepseek").post("review this", to="codex", reply_within=90)
+        self.assertIn("Reply expected within 90m", out)
+        self.assertIn("nothing is resent", out)
+        row = self.store.db.execute("SELECT reply_by, created_at FROM messages").fetchone()
+        self.assertAlmostEqual(row["reply_by"] - row["created_at"], 5400, delta=60)
+
+    def test_bad_deadlines_are_refused(self):
+        self.assertIn("between 1 minute", self.session("a").post("m", to="codex", reply_within=0))
+        self.assertIn("between 1 minute", self.session("a").post("m", to="codex", reply_within=20000))
+        self.assertIn("whole number", self.session("a").post("m", to="codex", reply_within="soon"))
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM messages").fetchone()[0], 0)
+
+    def test_an_unread_overdue_request_is_flagged_in_the_senders_brief(self):
+        self.session("deepseek").post("review this", to="codex", reply_within=1)
+        self.overdue(1)
+        text = self.session("deepseek").brief()
+        self.assertIn("awaiting replies", text)
+        self.assertIn("#1 to codex — not read", text)
+        self.assertNotIn("awaiting replies", self.session("codex").brief())  # only the sender's problem
+
+    def test_a_read_but_unanswered_request_says_so_and_a_reply_clears_it(self):
+        self.session("deepseek").post("review this", to="codex", reply_within=1)
+        self.session("codex").inbox()
+        self.overdue(1)
+        self.assertIn("#1 to codex — read but unanswered", self.session("deepseek").brief())
+        self.store.post(self.project, "codex@demo", "done", "deepseek", reply_to=1)
+        self.assertNotIn("awaiting replies", self.session("deepseek").brief())
+
+    def test_a_deadline_still_ahead_is_not_flagged(self):
+        self.session("deepseek").post("review this", to="codex", reply_within=120)
+        self.assertNotIn("awaiting replies", self.session("deepseek").brief())
+
+    def test_the_board_marks_overdue_requests(self):
+        from memdex import board
+        self.session("deepseek").post("review this", to="codex", reply_within=1)
+        self.session("deepseek").post("no rush", to="codex")
+        self.overdue(1)
+        data = board.snapshot(self.db, self.project, 10)
+        self.assertEqual(data.awaiting, {1: "not read"})
+        text = board.render(data, self.project, 120)
+        self.assertIn("⚠ overdue: not read", text)
+        self.session("codex").inbox()
+        data = board.snapshot(self.db, self.project, 10)
+        self.assertEqual(data.awaiting, {1: "read, no reply"})
+
+    def test_a_pre_deadline_database_reads_without_flags(self):
+        from memdex import board
+        with self.store.db:  # simulate a row written before v18 knew about deadlines
+            self.store.db.execute("UPDATE messages SET reply_by=NULL")
+        self.session("deepseek").post("plain", to="codex")
+        self.assertEqual(board.snapshot(self.db, self.project, 10).awaiting, {})
+        self.assertEqual(self.store.awaiting_replies(self.project, "deepseek@demo"), [])
+
+    def test_the_cli_takes_reply_within(self):
+        out = io.StringIO()
+        self.cli("post", "need an answer", "--to", "codex", "--reply-within", "5",
+                 env_agent="deepseek", stdout=out)
+        self.assertIn("Reply expected within 5m", out.getvalue())
+
+
 class FollowTests(Base):
     def test_both_post_task_flags_deliver_the_selected_task(self):
         self.cli("task", "create", "Check inbox delivery", "--criterion", "Checked")

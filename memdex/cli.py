@@ -731,7 +731,8 @@ def cmd_review_status(args) -> int:
 def cmd_post(args) -> int:
     try:
         print(_session(args).post(args.message, args.to or "", args.task, args.reply_to,
-                                  args.group, request_key=args.request_key))
+                                  args.group, request_key=args.request_key,
+                                  reply_within=args.reply_within))
         return 0
     except ValueError as exc:
         print(f"message not posted: {exc}", file=sys.stderr)
@@ -1475,6 +1476,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--reply-to", type=int, help="return to the exact sender of an inbox message")
     sp.add_argument("--request-key", help="reuse the same key when retrying one exact chat message")
     sp.add_argument("--group", action="store_true", help="explicitly address a legacy agent mailbox")
+    sp.add_argument("--reply-within", type=int, metavar="MIN",
+                    help="minutes you expect a reply in; past it an unanswered request is flagged "
+                         "in your brief and on the board (nothing is resent)")
     sp = add("inbox", cmd_inbox, "unread messages from other agents")
     sp.add_argument("--peek", action="store_true", help="do not mark as read")
     sp.add_argument("--follow", action="store_true",

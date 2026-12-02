@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE INDEX IF NOT EXISTS notes_project ON notes(project, kind, created_at);
 CREATE TABLE IF NOT EXISTS messages(
     id INTEGER PRIMARY KEY, project TEXT, sender TEXT, recipient TEXT, body TEXT, created_at REAL,
-    sender_route TEXT, recipient_route TEXT, reply_to INTEGER, request_key TEXT, request_hash TEXT);
+    sender_route TEXT, recipient_route TEXT, reply_to INTEGER, request_key TEXT, request_hash TEXT,
+    reply_by REAL);
 CREATE TABLE IF NOT EXISTS chat_routes(
     project TEXT NOT NULL, route TEXT NOT NULL, agent TEXT NOT NULL, checkout TEXT NOT NULL,
     label TEXT NOT NULL DEFAULT '', last_seen_at REAL NOT NULL, conversation_id TEXT, task_id INTEGER,
@@ -94,7 +95,7 @@ NOTE_KINDS = ("note", "decision", "pitfall", "handoff", "todo", "experience")
 # Bumped whenever SCHEMA changes. Databases carry it in PRAGMA user_version, so a
 # newer memdex can refuse to write into a schema it does not understand, and an
 # older one can be upgraded instead of failing on a missing column.
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # Columns that later versions added. Applied after the migrations as an idempotent top-up, because a
 # migration script that alters two columns aborts on the first "duplicate column" and never reaches the
@@ -102,7 +103,7 @@ SCHEMA_VERSION = 17
 LATE_COLUMNS = {
     "chat_routes": (("conversation_id", "TEXT"), ("task_id", "INTEGER")),
     "messages": (("sender_route", "TEXT"), ("recipient_route", "TEXT"), ("reply_to", "INTEGER"),
-                 ("request_key", "TEXT"), ("request_hash", "TEXT")),
+                 ("request_key", "TEXT"), ("request_hash", "TEXT"), ("reply_by", "REAL")),
     "claims": (("token", "INTEGER DEFAULT 0"), ("sha", "TEXT")),
     "notes": (("uid", "TEXT"), ("updated_at", "REAL"), ("valid_from", "REAL"),
               ("valid_until", "REAL"), ("outcome", "TEXT"), ("context", "TEXT"),
@@ -193,6 +194,9 @@ MIGRATIONS: dict[int, str] = {
     # actual conversation to inspect/open. Existing IDs cannot be reversed from route hashes.
     17: ("ALTER TABLE chat_routes ADD COLUMN conversation_id TEXT;"
          "ALTER TABLE chat_routes ADD COLUMN task_id INTEGER;"),
+    # v18: a sender may say when it expects a reply. Nothing is resent on its own; the deadline only
+    # makes an unread or unanswered request visible in the sender's brief and on the board.
+    18: "ALTER TABLE messages ADD COLUMN reply_by REAL;",
 }
 
 # Activation: how accessible a memory is, after ACT-R's base-level learning (Anderson & Schooler
@@ -1672,7 +1676,10 @@ class Store:
     def post(self, project: Project, sender: str, body: str, to: Optional[str] = None,
              sender_route: Optional[str] = None, recipient_route: Optional[str] = None,
              reply_to: Optional[int] = None, request_key: Optional[str] = None,
-             original_body: Optional[str] = None, task_id: Optional[int] = None) -> int:
+             original_body: Optional[str] = None, task_id: Optional[int] = None,
+             reply_by: Optional[float] = None) -> int:
+        if reply_by is not None and (not math.isfinite(float(reply_by)) or float(reply_by) <= 0):
+            raise ValueError("reply_by must be a finite timestamp")
         # Agent ids are lowercase ("claude@demo-app"); a recipient typed as "Claude" must still match one,
         # otherwise the message sits in the mailbox and no session ever sees it as unread.
         if to is not None:
@@ -1703,11 +1710,11 @@ class Store:
         # A caller may be recording a delivery job in the same transaction as this message.
         with nullcontext() if self.db.in_transaction else self.db:
             cur = self.db.execute("INSERT INTO messages(project,sender,recipient,body,created_at,"
-                                  "sender_route,recipient_route,reply_to,request_key,request_hash) "
-                                  "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,sender_route,request_key) "
+                                  "sender_route,recipient_route,reply_to,request_key,request_hash,reply_by) "
+                                  "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,sender_route,request_key) "
                                   "WHERE request_key IS NOT NULL DO NOTHING",
                                   (project.key, sender, to, body.strip(), time.time(), sender_route,
-                                   recipient_route, reply_to, request_key, request_hash))
+                                   recipient_route, reply_to, request_key, request_hash, reply_by))
             if cur.rowcount:
                 return cur.lastrowid
             previous = self.db.execute("SELECT id,request_hash FROM messages WHERE project=? "
@@ -1871,6 +1878,39 @@ class Store:
 
     def unread_count(self, project: Project, agent: str) -> int:
         return len(self.inbox(project, agent, peek=True, limit=1000))
+
+    def awaiting_replies(self, project: Project, agent: str, route: Optional[str] = None,
+                         now: Optional[float] = None, limit: int = 20) -> list[dict]:
+        """This sender's overdue requests: reply_by passed, no reply_to answer yet.
+
+        Each row says whether the recipient has at least pulled the message out of its mailbox
+        ("read": its cursor moved past it). Nothing is resent; this only makes silence visible.
+        """
+        now = time.time() if now is None else float(now)
+        rows = self.db.execute(
+            "SELECT m.* FROM messages m WHERE m.project=? AND m.reply_by IS NOT NULL AND m.reply_by<? "
+            "AND (LOWER(m.sender)=LOWER(?) OR (m.sender_route IS NOT NULL AND m.sender_route=?)) "
+            "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.project=m.project AND r.reply_to=m.id) "
+            "ORDER BY m.reply_by LIMIT ?",
+            (project.key, now, agent, route or "", max(1, min(int(limit), 100)))).fetchall()
+        cursors = self.db.execute("SELECT agent, last_id FROM cursors WHERE project=?",
+                                  (project.key,)).fetchall()
+        out = []
+        for m in rows:
+            recipient = m["recipient_route"] or m["recipient"]
+            read = False
+            for c in cursors:
+                if c["last_id"] < m["id"]:
+                    continue
+                if recipient and recipient.startswith("route:"):
+                    read = c["agent"] == recipient
+                elif recipient:
+                    read = not c["agent"].startswith("route:") and _addressed_to(recipient, c["agent"])
+                if read:
+                    break
+            out.append(dict(id=m["id"], to=recipient or "(project broadcast)",
+                            reply_by=m["reply_by"], created_at=m["created_at"], read=read))
+        return out
 
     # ------------------------------------------------------------------ sessions
 
