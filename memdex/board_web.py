@@ -48,7 +48,7 @@ def _explorer(data, project):
         if row["agent"] not in routed:
             sessions.append({"key": row["agent"], "agent": row["agent"], "checkout": "",
                              "label": "", "task": None, "seen": row["last_seen_at"]})
-    return {"project": project.name, "tasks": [dict(t) for t in data.tasks],
+    return {"project": project.name, "tasks": [dict(t) for t in data.tasks], "team": data.team,
             "sessions": sorted(sessions, key=lambda s: -(s["seen"] or 0))}
 
 

@@ -4,6 +4,11 @@ const el = id => document.getElementById(id);
 const words = {
   skip:["Skip to messages","메시지로 이동"], explorer:["Explorer","탐색기"], messages:["Messages","메시지"],
   thread:["Conversation","대화 흐름"], tasks:["Task tree","작업 트리"], sessions:["AI sessions","AI 세션"],
+  team:["Team","팀"], seatModel:["Model","모델"], seatDefault:["agent default","에이전트 기본 모델"],
+  seatDoes:["Role","역할"], seatGuide:["Guide note","지침 메모"], seatTasks:["Open tasks through this seat","이 자리로 배정된 열린 작업"],
+  seatNone:["none","없음"], seatLaunched:["Memdex starts this agent on the seat's model.","Memdex가 이 자리의 모델로 직접 실행해요."],
+  seatOwn:["Its own app starts this agent; the model is a note.","자기 앱에서 실행돼요. 모델은 참고용 메모예요."],
+  seatMachine:["Default for every project","모든 프로젝트 기본값"],
   all:["All messages","전체 메시지"], older:["Load earlier messages","이전 메시지 더 보기"],
   pause:["Pause","일시정지"], resume:["Resume","다시 시작"], live:["Live","실시간"], paused:["Paused","일시정지됨"],
   retry:["Reconnecting","재연결 중"], loading:["Loading…","불러오는 중…"], failure:["Could not load. Try again.","불러오지 못했어요. 다시 시도하세요."],
@@ -73,7 +78,7 @@ function archivedPage(endpoint) {
     return {messages:[...result.values()].sort((a,b) => a.id-b.id)};
   }
   const rows = action === "history" ? archive.messages.filter(m => m.id < id) : archive.messages;
-  return {project:archive.project, tasks:archive.tasks, sessions:archive.sessions,
+  return {project:archive.project, tasks:archive.tasks, sessions:archive.sessions, team:archive.team || [],
           messages:rows.slice(0,archive.pageSize).map(m => ({...m, body:m.body.replace(/\s+/g," ").slice(0,240)})),
           more:rows.length > archive.pageSize};
 }
@@ -184,6 +189,23 @@ function explorer() {
     return ul;
   }
   el("tasks").replaceChildren(data.tasks.length ? tree(null) : node("p","empty",t("emptyTasks")));
+  const seats = data.team || [];
+  el("team-section").hidden = !seats.length;
+  el("team-count").textContent = seats.length;
+  el("team").replaceChildren(...seats.map(seat => {
+    const item = button("nav-row", "seat-" + seat.role, scope.type === "seat" && scope.key === seat.role,
+                        () => setScope("seat", seat.role));
+    const name = node("span","session-text");
+    name.append(node("span","nav-name",seat.agent), node("span","secondary",seat.model || t("seatDefault")));
+    item.title = [seat.role, seat.agent, seat.model, seat.does].filter(Boolean).join(" · ");
+    item.append(node("span","seat-role",seat.role), name);
+    if (seat.tasks.length) {
+      const open = node("span","seat-open",String(seat.tasks.length));
+      open.setAttribute("aria-label", t("seatTasks") + ": " + seat.tasks.length);
+      item.append(open);
+    }
+    return item;
+  }));
   const chats = aiSessions.map(chat => {
     const item = button("nav-row", "chat-" + chat.key, scope.type === "chat" && scope.key === chat.key,
                         () => setScope("chat", chat.key));
@@ -224,6 +246,18 @@ function feed() {
       for (const item of data.tasks) if (item.parent_id === parent && !taskIds.has(item.id)) {
         taskIds.add(item.id); descendants.push(item.id);
       }
+    }
+  }
+  if (scope.type === "seat") {
+    const seat = (data.team || []).find(item => item.role === scope.key);
+    taskIds = new Set(seat ? seat.tasks : []);
+    if (seat) {
+      title = seat.role + " · " + seat.agent;
+      details = [t("seatModel")+" · "+(seat.model || t("seatDefault")), seat.does && t("seatDoes")+" · "+seat.does,
+                 seat.guide && t("seatGuide")+" · #"+seat.guide,
+                 t("seatTasks")+" · "+(seat.tasks.length ? seat.tasks.map(id => "#"+id).join(" ") : t("seatNone")),
+                 t(seat.launched ? "seatLaunched" : "seatOwn"), seat.scope === "machine" && t("seatMachine")]
+                .filter(Boolean).join("\n");
     }
   }
   el("scope").textContent = title; el("scope-info").textContent = details; el("scope-info").hidden = !details;

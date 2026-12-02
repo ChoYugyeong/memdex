@@ -43,6 +43,31 @@ class BoardTests(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_the_explorer_lists_team_seats_with_the_open_tasks_held_through_them(self):
+        from memdex import team
+        self.assertEqual(board_web.page_data(self.db, self.project, 20)["team"], [])  # no database yet
+        store = self.store()
+        self.assertEqual(board_web.page_data(self.db, self.project, 20)["team"], [])
+        team.set_role(store.db, team.GLOBAL, "pm", "claude", "opus-5.5", "plans")
+        team.set_role(store.db, self.project.key, "reviewer", "deepseek", "", "code review")
+        lead = Session(store, agent_name="lead")
+        lead._project = self.project
+        for owner in ("role:reviewer", "role:reviewer", "role:pm", "deepseek"):
+            lead.tasks("create", title="unit", criterion="proof", owner=owner)
+        first, second, by_pm, _named = [row[0] for row in store.db.execute("SELECT id FROM tasks ORDER BY id")]
+        store.db.execute("UPDATE tasks SET status='verified' WHERE id=?", (second,))
+        store.db.commit()
+        seats = {seat["role"]: seat for seat in board_web.page_data(self.db, self.project, 20)["team"]}
+        self.assertEqual(list(seats), ["pm", "reviewer"])
+        self.assertEqual({k: seats["reviewer"][k] for k in ("agent", "model", "does", "scope", "launched", "tasks")},
+                         dict(agent="deepseek", model="", does="code review", scope="project", launched=False,
+                              tasks=[first]))
+        self.assertEqual((seats["pm"]["scope"], seats["pm"]["launched"], seats["pm"]["tasks"]),
+                         ("machine", True, [by_pm]))
+        team.set_role(store.db, self.project.key, "reviewer", "gpt")  # the seat moved: deepseek's task left it
+        seats = {seat["role"]: seat for seat in board_web.page_data(self.db, self.project, 20)["team"]}
+        self.assertEqual(seats["reviewer"]["tasks"], [])
+
     def test_uninitialized_board_does_not_create_database(self):
         code, out, err = self.command()
         self.assertEqual((code, err), (0, ""))

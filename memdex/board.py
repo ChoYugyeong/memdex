@@ -15,6 +15,7 @@ import time
 import unicodedata
 
 from . import project as projects
+from . import team
 from .store import default_path
 from .tools import render_task_tree
 from .database import read_connection as read_db
@@ -27,6 +28,7 @@ class Snapshot:
     routes: dict = field(default_factory=dict)
     messages: list = field(default_factory=list)
     message_tasks: dict = field(default_factory=dict)
+    team: list = field(default_factory=list)
 
 
 def snapshot(path, project, limit, message_id=None, *, before=None, thread=False, task_links=False):
@@ -71,6 +73,28 @@ def snapshot(path, project, limit, message_id=None, *, before=None, thread=False
         if message_id is None and before is None and "sessions" in tables:
             result.sessions = db.execute("SELECT agent,last_seen_at FROM sessions WHERE project=? "
                                          "ORDER BY last_seen_at DESC,agent", key).fetchall()
+        if message_id is None and before is None:
+            result.team = _team(db, project.key, result.tasks)
+    return result
+
+
+def _team(db, project, tasks):
+    """The roster as the explorer shows it: each seat with the open tasks still held through it."""
+    seats = team.roster(db, project)
+    if not seats:
+        return []
+    try:
+        held = dict(db.execute("SELECT task,role FROM team_task_roles WHERE project=?", (project,)).fetchall())
+    except sqlite3.OperationalError:
+        held = {}
+    result = []
+    for seat in seats.values():
+        # A task reassigned by name keeps no seat, and one whose seat moved to another agent is not that seat's.
+        open_tasks = [t["id"] for t in tasks if held.get(t["id"]) == seat["role"]
+                      and team.family(t["owner"] or "") == seat["agent"]
+                      and t["status"] not in ("verified", "self_verified")]
+        result.append(dict(seat, guide=seat.get("guide", 0), launched=seat["agent"] in team.LAUNCHED,
+                           tasks=sorted(open_tasks)))
     return result
 
 
