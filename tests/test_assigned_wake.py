@@ -349,5 +349,6 @@ class GatedWakeTests(unittest.TestCase):
         env = popen.call_args.kwargs["env"]
         chat_id = env["MEMDEX_LAUNCH_CHAT_ID"]
         self.assertEqual(argv, ["claude.exe", "-p", "--session-id", chat_id,
-                               "--name", f"fixture-task-35-claude-{chat_id[-8:]}"])
+                               "--name", f"fixture-task-35-claude-{chat_id[-8:]}",
+                               "--disallowedTools", "SendMessage"])
         self.assertEqual(env["MEMDEX_LAUNCH_TASK_ID"], "35")

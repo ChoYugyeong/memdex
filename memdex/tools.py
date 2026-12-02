@@ -1577,9 +1577,17 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         head.append("\n".join(block))
     # Open work and blockers stay next to the handoff so a partial attempt is not compressed into a
     # single optimistic "done" sentence. `reported` is shown as awaiting a check, never as complete.
-    task_overview = render_task_overview(store.task_rows(project))
+    task_rows = store.task_rows(project)
+    task_overview = render_task_overview(task_rows)
     if task_overview:
         head.append("work ledger (reported ≠ checked):\n" + task_overview)
+        me = agent.lower().partition("@")[0].partition("/")[0]
+        if any((r["owner"] or "").partition("@")[0] == me and r["status"] in ("todo", "in_progress")
+               for r in task_rows):
+            # The CAO trap: a worker answers through its host's own messaging and the requester's
+            # memdex inbox never hears it. Name the two channels that do arrive.
+            head.append("your assigned task(s): send results with post(reply_to=the request's message id) "
+                        "or tasks(action=report) — not your host app's own messaging.")
 
     middle: list[tuple[int, str]] = []  # (priority, text): lower priority is trimmed first
     if task:

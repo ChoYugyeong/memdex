@@ -313,6 +313,32 @@ class ReadonlySeatTests(TeamBase):
         return team.set_role(self.store.db, project or self.project.key, role, agent, model, does, **kw)
 
 
+class ReportPathTests(TeamBase):
+    """The CAO trap: a worker that answers through its host's own messaging is never heard."""
+
+    def test_the_woken_chat_is_told_to_answer_through_memdex_and_loses_sendmessage(self):
+        mail = [{"task_id": 7, "message_id": 1, "sender": "teammate", "sender_route": None, "message": "m"}]
+        with patch.object(subprocess, "Popen") as popen:
+            spawn_worker("mock-claude.exe", ["-p"], "claude", self.project.root, mail)
+        command = popen.call_args.args[0]
+        where = command.index("--disallowedTools")
+        self.assertEqual(command[where:where + 2], ["--disallowedTools", "SendMessage"])
+        prompt = popen.return_value.stdin.write.call_args.args[0].decode("utf-8")
+        self.assertIn("post(reply_to=the message_id) or tasks(action=report", prompt)
+        with patch.object(subprocess, "Popen") as popen:
+            spawn_worker("mock-codex.cmd", ["exec", "--skip-git-repo-check", "-"], "gpt",
+                         self.project.root, mail)
+        self.assertNotIn("--disallowedTools", popen.call_args.args[0])  # a Claude-only tool name
+        self.assertIn("post(reply_to=", popen.return_value.stdin.write.call_args.args[0].decode("utf-8"))
+
+    def test_the_brief_names_the_report_path_only_for_the_assigned_agent(self):
+        self.sender.tasks("create", title="unit", criterion="proof", owner="gpt")
+        assigned = render_brief(self.store, self.project, "gpt@fixture")
+        self.assertIn("send results with post(reply_to=", assigned)
+        bystander = render_brief(self.store, self.project, "deepseek@fixture")
+        self.assertNotIn("send results with post(reply_to=", bystander)
+
+
 class LessonTests(TeamBase):
     """Verification-time lessons wait in the ledger until a human promotes them into the seat guide."""
 
