@@ -634,7 +634,13 @@
   const unreadChatRoots = new Set();
   let unreadNotifCount = 0, notifSeq = 0, runningChatId = null;
 
+  window.studioUnreadChats = () => unreadChatRoots.size;
+  let unreadShown = 0;
   function syncBadges() {
+    if (unreadShown !== unreadChatRoots.size) {
+      unreadShown = unreadChatRoots.size;
+      document.dispatchEvent(new Event("studio-unread-change"));
+    }
     const totalBadge = unreadNotifCount;
     bellBadge.textContent = totalBadge > 99 ? "99+" : String(totalBadge);
     bellBadge.hidden = totalBadge === 0;
@@ -1166,9 +1172,11 @@
     const fname = cf.folders.find(f => f.id === folderId)?.name;
     showToast(fname ? label("Moved chat to " + fname + " ✓", "대화를 '" + fname + "' 폴더로 묶었어요 ✓") : label("Removed from folder ✓", "폴더에서 분리됨 ✓"));
   }
+  window.studioEmptyText = () => activeChatFolder === "unread" ? label("No unread chats.", "읽지 않은 대화가 없어요.") : "";
   window.studioChatFilter = rootId => {
     if (activeChatFolder === "all") return true;
     const cf = loadChatFolders(), id = String(rootId);
+    if (activeChatFolder === "unread") return Boolean(window.studioChatUnread?.(id));
     if (activeChatFolder === "starred") return cf.starred.includes(id);
     return cf.assign[id] === activeChatFolder;
   };
@@ -1203,6 +1211,7 @@
     };
     const pills = [
       makePill("all", label("All", "전체"), 0, rid => assignChatToFolder(rid, "")),
+      makePill("unread", label("Unread", "읽지 않음"), window.studioUnreadChats?.() || 0),
       makePill("starred", "★ " + label("Starred", "중요"), cf.starred.length, rid => {
         const cur = loadChatFolders();
         if (!cur.starred.includes(String(rid))) toggleStarChat(rid);
@@ -1240,6 +1249,10 @@
     pills.push(addBtn);
     chatFolderBar.replaceChildren(...pills);
   }
+  document.addEventListener("studio-unread-change", () => {
+    renderChatFolderBar();
+    if (activeChatFolder === "unread") feed();
+  });
   el("messages").addEventListener("dragstart", ev => {
     const row = ev.target.closest?.("button.message[data-chat-root]");
     if (!row) return;

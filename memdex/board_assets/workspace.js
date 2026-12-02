@@ -104,6 +104,23 @@ function modelTargets(key) {
   if (!key?.startsWith("models:")) return [];
   return key.slice(7).split("+").map(name=>"model:"+name).filter(modelName);
 }
+const seatAliases = {codex:["codex","gpt"], qwen:["qwen","qwen-code"]};
+function seatsFor(key) {
+  const seats = data.team || [];
+  if (!key || !seats.length) return [];
+  const names = [];
+  for (const target of modelTargets(key).length ? modelTargets(key) : [key]) {
+    const direct = target.startsWith("model:");
+    const base = (direct ? target.slice(6) : session(target)?.agent || target).toLowerCase().split("@")[0].split("/")[0];
+    names.push(...(direct && seatAliases[base] || [base]));
+  }
+  return seats.filter(seat => names.includes(seat.agent));
+}
+function seatChip(seat, full) {
+  const chip = node("span","seat-role", full ? [seat.role, seat.agent, seat.model].filter(Boolean).join(" · ") : seat.role);
+  chip.title = [t("team")+" · "+seat.role, seat.agent, seat.model || t("seatDefault"), seat.does].filter(Boolean).join(" · ");
+  return chip;
+}
 function pane(name) {
   document.body.dataset.pane = name;
   document.querySelectorAll("[data-pane-target]").forEach(b =>
@@ -210,7 +227,8 @@ function explorer() {
     const item = button("nav-row", "chat-" + chat.key, scope.type === "chat" && scope.key === chat.key,
                         () => setScope("chat", chat.key));
     const name = node("span","session-text");
-    const sub = [chat.checkout, chat.task ? "#"+chat.task : "", chat.key.startsWith("route:") ? chat.key.slice(-8) : ""];
+    const sub = [seatsFor(chat.key).map(seat => seat.role).join("/"), chat.checkout,
+                 chat.task ? "#"+chat.task : chat.key.startsWith("route:") ? chat.key.slice(-8) : ""];
     name.append(node("span","nav-name",agent(chat.key)), node("span","secondary",sub.filter(Boolean).join(" · ")));
     item.title = [identity(chat.key), chat.label, date(chat.seen,true)].filter(Boolean).join(" · ");
     const dot = node("span", "dot");
@@ -321,7 +339,7 @@ function feed() {
     if (m.reply && !isStudio) item.append(node("span","tag","↳ #"+m.reply));
     return item;
   });
-  el("messages").replaceChildren(...(items.length ? items : [node("p","empty",t(findEarlier ? "loading" : history.size ? "noMatch" : "emptyMessages"))]));
+  el("messages").replaceChildren(...(items.length ? items : [node("p","empty",!findEarlier && window.studioEmptyText?.() || t(findEarlier ? "loading" : history.size ? "noMatch" : "emptyMessages"))]));
   el("feed-count").textContent = messages.length;
   el("older").hidden = !more; el("older").disabled = paging;
   if (findEarlier && !paging && !el("message-workspace").hidden) void loadOlder();
@@ -521,6 +539,14 @@ function reader() {
   const isStudio = Boolean(window.memdexStudio);
   const title = isStudio ? (root.subject || root.body).replace(/\s+/g," ").slice(0,180) : agent(root.from)+" → "+agent(root.to);
   const items = isStudio ? [] : [node("h2","thread-title",title)];
+  const threadSeats = new Map();
+  for (const m of thread) for (const key of [m.from, m.to]) for (const seat of seatsFor(key)) threadSeats.set(seat.role, seat);
+  if (threadSeats.size) {
+    const strip = node("div","seat-strip");
+    strip.setAttribute("aria-label", t("team"));
+    strip.append(...[...threadSeats.values()].map(seat => seatChip(seat, true)));
+    items.push(strip);
+  }
   let turnNumber=0;
   for (const m of conversationOrder(thread)) {
     const entry = node("article","entry"+(m.id === selected ? " selected" : ""));
@@ -540,6 +566,7 @@ function reader() {
     const badge = node("span","vendor-badge",isHuman ? (korean ? "나" : "You") : agent(m.from));
     badge.dataset.vendor = entry.dataset.vendor;
     whoGroup.append(badge);
+    if (!isHuman) whoGroup.append(...seatsFor(m.from).map(seat => seatChip(seat, false)));
     if(step)whoGroup.append(node("span","entry-phase",`${step.position+1}. ${window.studioCollaboration?.stageName(step.stage) || step.stage}`));
     else if(!isStudio)whoGroup.append(node("span","entry-target","→ " + agent(m.to)));
     const stamp=node("time","small",date(m.time,true));

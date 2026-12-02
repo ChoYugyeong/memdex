@@ -6,6 +6,7 @@ All notable changes to memdex are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Studio chat list and seats.** Chat rows show one title line. A session row leads with its seat (`reviewer · shearwater · #1`) and shows the route hash only when no task number tells sessions apart. An open conversation lists the seats of its participants (role, agent, model) and each sender carries its role. A `읽지 않음` (Unread) pill filters the chat list to unread chats.
 - **IDE Notification Center, Live AI Activity Indicator, Unread Badges & Explorer Vertical Resize.**
   - Added top-bar **Notifications Center (`🔔`)** with unread badge, severity-colored **stacked interactive toasts** with quick `"Open chat"` actions, live pulsing **`AI 응답 생성 중`** activity pill, unread dots on chat rows & view tabs, window title badge `(N)`, and native Windows desktop notifications + taskbar flash when AI replies or errors arrive in the background.
   - Added a draggable horizontal splitter (`explorer-h-splitter`) and collapsible chevrons between **Task Tree** and **AI Sessions** in the Explorer sidebar (persisted in `localStorage`), plus a vertical splitter on the IDE local chat sidebar and proper `col-resize`/`row-resize` cursors.

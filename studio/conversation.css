@@ -202,3 +202,8 @@ button.run-step:hover {background:var(--surface)}
   .reader .entry[data-role=user] {max-width:96%}
   .reader .pane-label {gap:6px;padding-inline:10px}
 }
+
+/* Chat list rows: one title line and one preview line, so more chats fit. Seat chips follow the theme. */
+.message .chat-subject,.message .preview {-webkit-line-clamp:1}
+.seat-role {color:var(--accent);border-color:var(--line);background:var(--surface,transparent)}
+.seat-strip {margin:4px 0 14px}
