@@ -5,6 +5,8 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
 ### Added
 - **`memdex relocate`: a project folder that moved keeps its history.** The project key is the folder's
   real path, so moving a project to another drive (even with a junction left behind) gave every agent an
