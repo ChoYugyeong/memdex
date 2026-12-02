@@ -56,7 +56,7 @@ def _explorer(data, project):
         tasks.append(task)
     events = [{"task": e["task_id"], "actor": e["actor"], "action": e["action"],
                "detail": (e["detail"] or "")[:200], "at": e["created_at"]} for e in data.events]
-    return {"project": project.name, "tasks": tasks, "team": data.team, "events": events,
+    return {"project": project.name, "tasks": tasks, "team": data.team, "events": events, "claims": data.claims,
             "sessions": sorted(sessions, key=lambda s: -(s["seen"] or 0))}
 
 

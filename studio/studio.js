@@ -334,7 +334,9 @@
     if(event.target.closest("button") && toolbar.matches(":popover-open"))toolbar.hidePopover();
   },true);
   appbar.querySelector(".view-switch").before(sidebarBtn,projectButton);
-  toolbar.append(themeBtn,el("pause"),el("language"));
+  const switches = node("div","studio-tools-divider",label("Switches","전환"));
+  switches.setAttribute("role","separator");
+  toolbar.append(switches,themeBtn,el("pause"),el("language"));
   appTools.append(paletteBtn,toolsButton);
   appbar.after(notice);
 
@@ -1699,6 +1701,19 @@
     }
     delete palInput.dataset.navigated;drawPalette();
   }
+  let palGoto = false;
+  function gotoItems() {
+    const items = [];
+    for (const task of (data.tasks || []).slice(0, 300)) {
+      items.push({id:"task:"+task.id, group:label("Task","작업"), title:"#"+task.id+" "+task.title, hint:t(task.status),
+                  run:()=>{ensureConversationsView();setScope("task",task.id);}});
+    }
+    for (const seat of data.team || []) {
+      items.push({id:"seat:"+seat.role, group:label("Seat","자리"), title:seat.role+" · "+seat.agent, hint:seat.model || "",
+                  run:()=>{ensureConversationsView();setScope("seat",seat.role);}});
+    }
+    return items;
+  }
   function paletteCommands() {
     const dark = document.documentElement.dataset.theme === "dark";
     const cmds = [
@@ -1740,6 +1755,8 @@
         cmds.push({id:"proj:"+c.primary.key, group:label("Switch Project","프로젝트 전환"), title:c.name, hint, run:()=>switchTo(c.primary.key)});
       }
     }
+    if (palGoto) return [...gotoItems(), ...cmds.filter(c => c.id.startsWith("proj:"))];
+    cmds.push(...gotoItems());
     return cmds;
   }
   function drawPalette(keepId) {
@@ -1770,10 +1787,12 @@
     else palInput.removeAttribute("aria-activedescendant");
     palList.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
-  function openPalette() {
+  function openPalette(event, goto = false) {
+    palGoto = goto;
     palInput.value = ""; palIdx = 0;
     clearTimeout(searchTimer);++searchTicket;chatHits=[];searchStatus="";
-    palInput.placeholder = label("Search chats, commands or projects","대화 내용, 명령, 프로젝트 검색");
+    palInput.placeholder = goto ? label("Go to a task (#12), seat, chat or project","작업(#12), 자리, 대화, 프로젝트로 이동")
+                                : label("Search chats, commands or projects","대화 내용, 명령, 프로젝트 검색");
     palInput.setAttribute("aria-label",palInput.placeholder);palette.setAttribute("aria-label",palInput.placeholder);
     palFoot.textContent = label("↑↓ Navigate · Enter Run · Esc Close", "↑↓ 이동 · Enter 실행 · Esc 닫기");
     drawPalette(); if (!palette.open) palette.showModal(); palInput.focus();
@@ -1840,6 +1859,12 @@
     if (!mod || e.altKey) return;
     if ((!e.shiftKey && (code === "KeyK" || key === "k")) || (e.shiftKey && (code === "KeyP" || key === "p"))) {
       e.preventDefault(); e.stopPropagation(); togglePalette(); return;
+    }
+    if (!e.shiftKey && (code === "KeyP" || key === "p")) {
+      e.preventDefault(); e.stopPropagation();
+      closeContextMenu(false);
+      if (palette.open) palette.close(); else { closeOtherModals(palette); openPalette(null, true); }
+      return;
     }
     if (e.shiftKey && (code === "KeyS" || key === "s")) {
       e.preventDefault(); e.stopPropagation(); toggleSkills(); return;

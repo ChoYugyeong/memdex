@@ -224,3 +224,8 @@ body.qa-open .mobile-nav {display:none}
 .task-event {display:flex;flex-wrap:wrap;gap:2px 10px}
 .task-event-text {min-width:0;overflow-wrap:anywhere}
 .task-event[data-action="assign"] .task-event-text {font-weight:600}
+
+/* Footer facts: live sessions, file claims, blocked tasks, reports awaiting a check. */
+#project-status {display:flex;flex-wrap:wrap;gap:2px 14px;min-width:0}
+.bar-fact {white-space:nowrap}.bar-fact[data-zero="true"] {color:var(--muted)}
+.bar-fact[data-zero="false"] {font-weight:600}

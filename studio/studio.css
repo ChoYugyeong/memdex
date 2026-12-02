@@ -1166,3 +1166,6 @@ body.compact-mode .drawer-row { padding: 7px 10px; min-height: 38px; }
   border-radius: 4px; color: #94a3b8; font-size: 16px; line-height: 1;
 }
 .toast-close:hover { background: #ffffff1f; color: #fff; }
+
+/* Tools menu: a labelled divider between places to go and switches. */
+.studio-tools-divider {width:100%;margin:6px 0 2px;padding:6px 8px 2px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}

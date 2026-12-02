@@ -30,6 +30,7 @@ class Snapshot:
     message_tasks: dict = field(default_factory=dict)
     team: list = field(default_factory=list)
     events: list = field(default_factory=list)
+    claims: int = 0
 
 
 def snapshot(path, project, limit, message_id=None, *, before=None, thread=False, task_links=False):
@@ -77,6 +78,10 @@ def snapshot(path, project, limit, message_id=None, *, before=None, thread=False
                                          "ORDER BY last_seen_at DESC,agent", key).fetchall()
         if message_id is None and before is None:
             result.team = _team(db, project.key, result.tasks)
+        if message_id is None and before is None and "claims" in tables:
+            result.claims = db.execute(
+                "SELECT count(*) FROM claims WHERE project=? AND (expires_at IS NULL OR expires_at>?)",
+                (project.key, time.time())).fetchone()[0]
         if message_id is None and before is None and "task_events" in tables:
             # The newest steps of the ledger: who started, reported, checked or handed over which task.
             result.events = db.execute(

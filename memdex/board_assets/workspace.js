@@ -24,6 +24,9 @@ const words = {
   stepReport:["Reported","보고"], stepSelf:["Self-check","자기 확인"], stepPeer:["Peer check","교차 확인"],
   stepWaiting:["waiting","대기"], stepBy:["by","확인자"], seat:["Seat","자리"], history:["History","이력"],
   handover:["handed to","넘김"], unassigned:["no owner","담당 없음"],
+  barLive:["live sessions","활동 중 세션"], barClaims:["file claims","파일 잠금"], barBlocked:["blocked","차단"],
+  barWaiting:["awaiting check","확인 대기"], barHint:["Seen in the last 10 minutes / held files / blocked tasks / reported tasks nobody has checked",
+    "최근 10분 안에 보인 세션 / 잠긴 파일 / 차단된 작업 / 보고됐지만 아직 확인되지 않은 작업"],
   ev_created:["created","등록"], ev_start:["started","시작"], ev_block:["blocked","차단"], ev_report:["reported","보고"],
   ev_verify:["checked","확인"], ev_reopen:["reopened","다시 열림"], ev_assign:["assigned","배정"],
   ev_auto_started:["started (child began)","시작(하위 작업 시작)"], ev_auto_reopened:["reopened (child reopened)","다시 열림(하위 작업)"]
@@ -85,7 +88,7 @@ function archivedPage(endpoint) {
   }
   const rows = action === "history" ? archive.messages.filter(m => m.id < id) : archive.messages;
   return {project:archive.project, tasks:archive.tasks, sessions:archive.sessions, team:archive.team || [],
-          events:archive.events || [],
+          events:archive.events || [], claims:archive.claims || 0,
           messages:rows.slice(0,archive.pageSize).map(m => ({...m, body:m.body.replace(/\s+/g," ").slice(0,240)})),
           more:rows.length > archive.pageSize};
 }
@@ -220,7 +223,7 @@ function textUI() {
   el("language").textContent = korean ? "EN" : "한국어";
   el("search").placeholder = t("search");
   el("search").setAttribute("aria-label", t("search"));
-  el("project-status").textContent = t("local");
+  statusBar();
   showStatus();
 }
 function showStatus() {
@@ -231,7 +234,20 @@ function showStatus() {
   el("pause").hidden = Boolean(archive);
   el("pause").setAttribute("aria-pressed", String(paused));
 }
+function statusBar() {
+  const now = Date.now()/1000, count = status => data.tasks.filter(task => task.status === status).length;
+  const facts = [[t("barLive"), data.sessions.filter(chat => chat.agent !== "studio-user").filter(chat => now - Number(chat.seen) < 600).length],
+                 [t("barClaims"), data.claims || 0], [t("barBlocked"), count("blocked")], [t("barWaiting"), count("reported")]];
+  const bar = el("project-status");
+  bar.title = t("barHint");
+  bar.replaceChildren(node("span","bar-fact",t("local")), ...facts.map(([name, value]) => {
+    const fact = node("span","bar-fact",name+" "+value);
+    fact.dataset.zero = String(!value);
+    return fact;
+  }));
+}
 function explorer() {
+  statusBar();
   el("all").setAttribute("aria-current", String(scope.type === "all"));
   el("task-count").textContent = data.tasks.length;
   const aiSessions = data.sessions.filter(chat => chat.agent !== "studio-user");
@@ -755,6 +771,8 @@ function modelProgress(entry, m, {state,error,attempt}, model) {
   status.dataset.state = state;
   if (korean && error?.startsWith("UNSUPPORTED_CLIENT: Gemini Code Assist"))
     error="현재 로그인한 계정에서는 Gemini Code Assist가 이 CLI를 지원하지 않아요 (UNSUPPORTED_CLIENT). 세부 모델에서 Antigravity 또는 Gemini API 모델을 선택하세요.";
+  const stuck = korean && /^(.+?) could not answer\. Check /.exec(error || "");
+  if (stuck) error = stuck[1]+"가 답하지 못했어요. CLI 로그인, 선택한 모델, 사용 한도를 확인하세요.";
   const text = node("p","",agent(model || m.to)+" · "+label+(error ? " — "+error : ""));
   text.setAttribute("role","status");status.append(text);
   if (["failed","interrupted"].includes(state) && window.memdexStudio && !new URL(location.href).searchParams.has("history")) {
