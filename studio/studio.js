@@ -2008,7 +2008,7 @@
         head.append(seatChip(seat, false), node("span", "side-row-name", seat.agent + (seat.model ? " · " + seat.model : "")));
         head.onclick = () => { ensureConversationsView(); setScope("seat", seat.role); };
         box.append(head);
-        for (const line of [seat.does, seat.guide && t("seatGuide") + " · #" + seat.guide, t(seat.launched ? "seatLaunched" : "seatOwn")]) {
+        for (const line of [seat.does, seatGuide(seat), t(seat.launched ? "seatLaunched" : "seatOwn")]) {
           if (line) box.append(node("p", "side-fact", line));
         }
         const open = tasks.filter(task => seat.tasks.includes(task.id)).map(sideTaskRow);

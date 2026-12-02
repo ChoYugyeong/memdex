@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import embed, kensaku, keys, scan, simhash, skills, team
+from . import embed, kensaku, keys, profile, scan, simhash, skills, team
 from . import project as projects
 from .project import Project
 from .store import (EMBED_SECONDS, NOTE_KINDS, Store, _addressed_to, _overlaps, _SearchScope, _top_dir,
@@ -662,6 +662,16 @@ class Session:
                  embedding: Optional[list] = None, valid_from: Optional[str] = None,
                  valid_until: Optional[str] = None, outcome: Optional[str] = None,
                  context: str = "", steps: Optional[list[str]] = None, evidence: str = "") -> str:
+        if kind == "profile":
+            # A line about the user for every project. An agent only proposes; the user approves at a terminal.
+            try:
+                line = profile.add(self.store.db, title, self.agent)
+            except ValueError as exc:
+                return str(exc)
+            if line["status"] == "approved":
+                return f"already in the user's profile (#{line['id']})."
+            return (f"proposed profile line #{line['id']}; it takes effect when the user approves it "
+                    f"(`memdex profile approve {line['id']}`). Tell them you proposed it.")
         if kind not in NOTE_KINDS:
             return f"kind must be one of {', '.join(NOTE_KINDS)}."
         if not title.strip():
@@ -1183,10 +1193,11 @@ class Session:
                  {"path": s, "query": s, "line": {"type": "integer"}, "max_tokens": {"type": "integer"}},
                  ["path"], self.read_snippet),
             Tool("remember", "Save a note, decision, pitfall or todo. files (or 'path#Symbol') flag it "
-                 "when they change; supersedes=id replaces one; pin=true keeps it in every brief.",
+                 "when they change; supersedes=id replaces one; pin=true keeps it in every brief. "
+                 "kind=profile proposes one line about the user for every project (they approve it).",
                  # An experience needs outcome, context, steps and evidence, which are advanced parameters.
-                 {"kind": {"type": "string", "enum": [k for k in NOTE_KINDS
-                                                      if self.full_schemas or k != "experience"]},
+                 {"kind": {"type": "string", "enum": [*(k for k in NOTE_KINDS
+                                                        if self.full_schemas or k != "experience"), "profile"]},
                   "title": s, "body": s, "files": arr,
                   "supersedes": {"type": "integer"}, "importance": {"type": "integer"}, "pin": {"type": "boolean"},
                   "outcome": {"type": "string", "enum": ["success", "failed", "partial"]},
@@ -1492,6 +1503,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
     seats = team.brief_line(store.db, project.key, agent)
     if seats:
         head.append(seats)
+    head.extend(profile.brief_lines(store.db, project.key))
     claims = [c for c in store.active_claims(project) if c["agent"] != agent]
     if claims:
         head.append("other agents are editing:\n" + render_claims(claims))

@@ -6,6 +6,9 @@ All notable changes to memdex are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **The board and Studio show the team.** The explorer gains a Team section: each role with its agent, model
+  and the number of open tasks still held through that seat. Selecting a seat filters the messages to those
+  tasks and shows what the role does, the title of its guide note and whether memdex starts the agent itself.
 - **Studio details panel.** A docked panel on the right (`Ctrl+Alt+B`, or the rail) with three tabs: the task tab lists tasks by what they need (awaiting a check, blocked, in progress, to do, checked) and shows the selected task's report-and-check card; the team tab lists each seat with its open tasks; the history tab lists the newest ledger steps and opens the task behind one. Under 1000 px it overlays instead of shrinking the page.
 - **Task checks you can see, and one place to move around Studio.** Task rows carry a state mark (shape and colour). A selected task shows a card with the three steps apart: reported, self-check, peer check, each with who, when and the evidence, plus a foldable history where a reassignment reads `lead → claude · handed to`. The footer shows live sessions, file claims, blocked tasks and reports nobody has checked. Studio gains a left activity rail (chats, review, explorer, go to, memory, skills, terminal, settings) that replaces the app-bar view switch and the footer shortcut buttons, `Ctrl+P` to jump to a task, seat, chat or project, a labelled divider in the Tools menu, and Korean text for a CLI model that could not answer.
 - **Studio chat list and seats.** Chat rows show one title line. A session row leads with its seat (`reviewer · shearwater · #1`) and shows the route hash only when no task number tells sessions apart. An open conversation lists the seats of its participants (role, agent, model) and each sender carries its role. A `읽지 않음` (Unread) pill filters the chat list to unread chats.
@@ -61,14 +64,18 @@ All notable changes to memdex are listed here. The format follows
 - Fixed Memdex Studio keyboard shortcuts (`Ctrl+K`, `Ctrl+Shift+P`, `F1`, `Ctrl+Shift+S`, `Ctrl+M`, `Ctrl+B`, `Ctrl+N`, ``Ctrl+` ``, `Ctrl+J`, `Ctrl+Shift+O`, `Ctrl+Shift+F`, `Ctrl+/`, `Alt+1`/`Alt+2`) under Korean/non-ASCII IME layouts by matching physical key `e.code` in capture phase, turning Welcome & status-bar shortcut pills into clickable quick actions, guarding `:auto` starter prompts on multi-AI/large repos, and adding `packaging/windows/install-studio.ps1` for stable Desktop & Start Menu shortcuts.
 - `LocalChats.refresh()` now tolerates unreadable IDE session directories (`OSError` / `PermissionError`)
   instead of failing project group enumeration.
-- **The board and Studio show the team.** The explorer gains a Team section: each role with its agent, model
-  and the number of open tasks still held through that seat. Selecting a seat filters the messages to those
-  tasks and shows what the role does, its guide note and whether memdex starts the agent itself.
-- **A seat can point at its instructions.** `memdex team set ROLE AGENT --guide NOTE_ID` links a role to a
-  note in the project. The holder's brief gains `[guide: note(ID)]` after its role, `memdex team` lists it,
-  and a chat the dispatcher starts for that seat is told the note id. The note is read on demand with
-  `note(id)`, so the brief grows by one id, and a guide whose note was archived is no longer shown.
-  A roster written by 0.6.0 gains the column on its next write. No new MCP tool.
+
+## [0.7.0] - 2026-12-02
+
+### Added
+- **A user profile shared by every agent.** `memdex profile add|propose|approve|remove` keeps a few lines
+  about the user that open every brief in every project, with where work happened in the last week. Agents
+  propose a line (`remember(kind="profile")` or `memdex profile propose`); only the user, typing `yes` at an
+  interactive terminal, puts one in effect. Proposed text is not shown to other agents. Nothing is extracted
+  by a model, the block is capped (20 lines, about 700 characters) and costs nothing until a line is approved.
+- **A guide note per team seat.** `memdex team set ROLE AGENT --guide NOTE` points a seat at a note holding
+  its standing instructions. Only that seat's agent is told to read it (`note(ID)` in its brief, the id with
+  a task it is woken for). The seat follows a note that supersedes the guide and reports an archived one.
 
 ## [0.6.0] - 2026-11-28
 

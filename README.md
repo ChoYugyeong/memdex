@@ -258,15 +258,36 @@ memdex team                                                   # the roster, and 
   model for `qwen-code`. The model is read at launch, so changing a seat applies to tasks already assigned.
   Tasks on different models get one chat each.
 
-- **A seat can carry instructions.** `--does` is one line. For more — what a reviewer must check before it
-  passes work — write a note and link it: `memdex team set reviewer gpt --guide 12`. The holder's brief adds
-  `[guide: note(12)]` and the agent reads it with `note(12)`; like any note it is flagged when the files it
-  cites change. A guide belongs to one project, so `--global` roles cannot have one.
+- **Give a seat its standing instructions.** `--guide NOTE` points the seat at a note in the project
+  (`memdex team set reviewer gpt --guide 12`). The seat's agent sees `read your role's guide first: note(12)`
+  in its brief, and a woken agent gets the note id with its task. It is an ordinary note: supersede it and
+  the seat follows the new one; archive it and the roster says the guide needs a current note.
 
 memdex starts only Claude Code, Codex (`gpt`) and local Qwen itself. For any other agent the model is a
 note the team can read; that agent's own app decides what it runs. A launched chat is still told to report
 on the assigned work only, exactly as without roles. A project's role replaces the machine-wide one of the
 same name, and a model id may not contain spaces or shell characters.
+
+### A profile every agent reads
+
+Each agent keeps its own memory of you, so a preference told to one is unknown to the next. The profile is
+a few lines that reach every agent in every project:
+
+```bash
+memdex profile add "Replies in Korean, casual tone"       # you, at a terminal (asks you to type yes)
+memdex profile propose "Runs tests before reporting done"  # an agent; or remember(kind="profile", title=...)
+memdex profile                                             # what is in effect, what waits for you
+memdex profile approve 3
+```
+
+- **In effect:** approved lines open every brief under `about the user`, with where work happened in the
+  last week (`their recent work elsewhere: shop (3h ago)`). The block is capped at about 700 characters and
+  20 lines, and costs nothing until you approve a first line.
+- **Agents propose, you decide.** A proposal is one line in the brief saying something waits; its text is
+  not shown to other agents. `add`, `approve` and `remove` need `yes` typed at an interactive terminal,
+  which an agent's shell cannot do. That stops an agent doing it by habit; it is not a security boundary.
+- **No model reads your conversations.** Nothing is extracted automatically; a line exists because someone
+  wrote it. The brief says the lines are preferences and that your current request still decides.
 
 ## Handoffs that write themselves
 

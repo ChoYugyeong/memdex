@@ -105,7 +105,7 @@ def _team(db, project, tasks):
         open_tasks = [t["id"] for t in tasks if held.get(t["id"]) == seat["role"]
                       and team.family(t["owner"] or "") == seat["agent"]
                       and t["status"] not in ("verified", "self_verified")]
-        result.append(dict(seat, guide=seat.get("guide", 0), launched=seat["agent"] in team.LAUNCHED,
+        result.append(dict(seat, guide=seat.get("guide"), launched=seat["agent"] in team.LAUNCHED,
                            tasks=sorted(open_tasks)))
     return result
 

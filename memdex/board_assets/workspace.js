@@ -5,7 +5,7 @@ const words = {
   skip:["Skip to messages","메시지로 이동"], explorer:["Explorer","탐색기"], messages:["Messages","메시지"],
   thread:["Conversation","대화 흐름"], tasks:["Task tree","작업 트리"], sessions:["AI sessions","AI 세션"],
   team:["Team","팀"], seatModel:["Model","모델"], seatDefault:["agent default","에이전트 기본 모델"],
-  seatDoes:["Role","역할"], seatGuide:["Guide note","지침 메모"], seatTasks:["Open tasks through this seat","이 자리로 배정된 열린 작업"],
+  seatDoes:["Role","역할"], seatGuide:["Guide note","지침 메모"], seatGuideGone:["archived: point it at a current note","보관됨: 현재 메모로 다시 지정하세요"], seatTasks:["Open tasks through this seat","이 자리로 배정된 열린 작업"],
   seatNone:["none","없음"], seatLaunched:["Memdex starts this agent on the seat's model.","Memdex가 이 자리의 모델로 직접 실행해요."],
   seatOwn:["Its own app starts this agent; the model is a note.","자기 앱에서 실행돼요. 모델은 참고용 메모예요."],
   seatMachine:["Default for every project","모든 프로젝트 기본값"],
@@ -126,6 +126,11 @@ function seatsFor(key) {
     names.push(...(direct && seatAliases[base] || [base]));
   }
   return seats.filter(seat => names.includes(seat.agent));
+}
+function seatGuide(seat) {
+  const guide = seat.guide;
+  if (!guide) return "";
+  return t("seatGuide")+" · #"+guide.id+(guide.title ? " "+guide.title : "")+(guide.archived ? " ("+t("seatGuideGone")+")" : "");
 }
 function seatChip(seat, full) {
   const chip = node("span","seat-role", full ? [seat.role, seat.agent, seat.model].filter(Boolean).join(" · ") : seat.role);
@@ -362,7 +367,7 @@ function feed() {
     if (seat) {
       title = seat.role + " · " + seat.agent;
       details = [t("seatModel")+" · "+(seat.model || t("seatDefault")), seat.does && t("seatDoes")+" · "+seat.does,
-                 seat.guide && t("seatGuide")+" · #"+seat.guide,
+                 seatGuide(seat),
                  t("seatTasks")+" · "+(seat.tasks.length ? seat.tasks.map(id => "#"+id).join(" ") : t("seatNone")),
                  t(seat.launched ? "seatLaunched" : "seatOwn"), seat.scope === "machine" && t("seatMachine")]
                 .filter(Boolean).join("\n");

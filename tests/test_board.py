@@ -64,6 +64,11 @@ class BoardTests(unittest.TestCase):
                               tasks=[first]))
         self.assertEqual((seats["pm"]["scope"], seats["pm"]["launched"], seats["pm"]["tasks"]),
                          ("machine", True, [by_pm]))
+        self.assertIsNone(seats["reviewer"]["guide"])
+        note = store.add_note(self.project, "note", "How to review", "steps", "lead")
+        team.set_role(store.db, self.project.key, "reviewer", "deepseek", "", "code review", guide=note)
+        seats = {seat["role"]: seat for seat in board_web.page_data(self.db, self.project, 20)["team"]}
+        self.assertEqual(seats["reviewer"]["guide"], {"id": note, "title": "How to review", "archived": False})
         team.set_role(store.db, self.project.key, "reviewer", "gpt")  # the seat moved: deepseek's task left it
         seats = {seat["role"]: seat for seat in board_web.page_data(self.db, self.project, 20)["team"]}
         self.assertEqual(seats["reviewer"]["tasks"], [])
