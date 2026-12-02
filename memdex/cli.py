@@ -1237,6 +1237,60 @@ def cmd_backup(args) -> int:
     return 0
 
 
+def cmd_relocate(args) -> int:
+    """Carry a moved project's records to its new key. Lists by default; --apply backs up first."""
+    from . import relocate
+    from .database import backup_database
+    if bool(args.old) != bool(args.new):
+        print("relocate: give both --from and --to, or neither to find moved folders")
+        return 2
+    path = args.db or default_path()
+    with closing(Store(path)) as st:
+        if args.old:
+            old = args.old if args.old in relocate.keys(st.db) else projects.norm(args.old)
+            pairs = [dict(old=old, new=projects.resolve(args.new).key,
+                          rows=relocate.keys(st.db).get(old, 0), existing=0)]
+            if not pairs[0]["rows"]:
+                print(f"relocate: nothing is recorded under {old}")
+                return 1
+        else:
+            pairs = relocate.candidates(st.db)
+        if not pairs:
+            print("nothing to relocate: every recorded project folder still resolves to its own key")
+            return 0
+        if not args.apply:
+            if args.json:
+                print(json.dumps(pairs, indent=2, ensure_ascii=False))
+                return 0
+            print(f"{len(pairs)} project(s) recorded under a path that now resolves elsewhere:")
+            for c in pairs:
+                note = f" (joins {c['existing']:,} row(s) already there)" if c["existing"] else ""
+                print(f"  {c['old']}")
+                print(f"    -> {c['new']}: {c['rows']:,} row(s){note}")
+            print("Nothing was changed. Run again with --apply to move them; a backup is taken first.")
+            return 0
+        if not args.no_backup and path != ":memory:":
+            try:
+                saved = backup_database(path)
+            except (sqlite3.Error, OSError, ValueError) as e:
+                print(f"relocate: backup failed, nothing was changed: {e}")
+                return 2
+            print(f"backup: {saved['path']}")
+        try:
+            reports = relocate.apply(st.db, [(c["old"], c["new"]) for c in pairs])
+        except (sqlite3.Error, ValueError) as e:
+            print(f"relocate failed, nothing was changed: {e}")
+            return 2
+    if args.json:
+        print(json.dumps(reports, indent=2, ensure_ascii=False))
+        return 0
+    for rep in reports:
+        moved = ", ".join(f"{n:,} {t}" for t, n in rep["moved"].items()) or "nothing"
+        merged = ", ".join(f"{n:,} {t}" for t, n in rep["merged"].items())
+        print(f"{rep['old']} -> {rep['new']}: moved {moved}" + (f"; kept the newer {merged}" if merged else ""))
+    return 0
+
+
 def cmd_prune(args) -> int:
     """Drop index rows for project directories that no longer exist."""
     st = Store(args.db)
@@ -1515,6 +1569,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--all", action="store_true",
                     help="also drop notes/messages/claims/cursors of missing projects (destructive)")
     sp.add_argument("--no-vacuum", action="store_true", help="skip VACUUM after pruning")
+    sp.add_argument("--json", action="store_true", help="machine-readable output")
+    sp = add("relocate", cmd_relocate, "follow project folders that moved: carry their records to the new path")
+    sp.add_argument("--from", dest="old", default="", help="old project path or key (when no link was left behind)")
+    sp.add_argument("--to", dest="new", default="", help="the folder it lives in now")
+    sp.add_argument("--apply", action="store_true", help="move the records (default: only list what would move)")
+    sp.add_argument("--no-backup", action="store_true", help="skip the snapshot taken before --apply")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
     sp = add("backup", cmd_backup, "create and verify an offline database snapshot for recovery")
     sp.add_argument("--to", default="", help="directory for the snapshot (default: ~/.memdex/backups)")

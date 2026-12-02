@@ -6,6 +6,12 @@ All notable changes to memdex are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`memdex relocate`: a project folder that moved keeps its history.** The project key is the folder's
+  real path, so moving a project to another drive (even with a junction left behind) gave every agent an
+  empty brief while the notes, tasks and messages stayed under the old path. `memdex relocate` lists the
+  recorded folders that now resolve elsewhere; `--apply` takes a verified backup and re-keys them in one
+  transaction. `--from OLD --to FOLDER` pairs a folder that moved without leaving a link. Read mail stays
+  read (the further inbox cursor wins) and counters are added; the file index is a cache and rebuilds.
 - **Studio dark theme in neutral greys.** The dark theme drops the teal surfaces and amber accent for near-black greys with one blue accent, in line with common dark editors and agent apps. The logo mark keeps its amber. The light theme and the web board are unchanged.
 - **The board and Studio show the team.** The explorer gains a Team section: each role with its agent, model
   and the number of open tasks still held through that seat. Selecting a seat filters the messages to those
