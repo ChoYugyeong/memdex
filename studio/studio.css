@@ -535,19 +535,6 @@ body.resizing-row { user-select: none; cursor: row-resize !important; }
 .term-resize:hover::after { background: var(--bookmark); }
 .studio-sidebar-btn { min-width: 44px; padding: 5px 10px !important; font-size: 16px !important; }
 .studio-palette-trigger { color: var(--dim); font-weight: 550 !important; }
-.studio-shortcuts {
-  margin-inline: auto 10px; display: inline-flex; align-items: center; gap: 4px;
-  overflow: hidden; flex-wrap: nowrap;
-}
-.shortcut-pill {
-  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; min-height: 24px;
-  border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--dim);
-  font: 500 11.5px/1.3 var(--sans); white-space: nowrap; cursor: pointer;
-}
-.shortcut-pill:hover { background: var(--surface); border-color: var(--line); color: var(--accent); }
-.shortcut-pill kbd { font: 600 11px/1.2 var(--mono); color: var(--muted); }
-.shortcut-pill:hover kbd { color: var(--accent); }
-@media (max-width: 900px) { .studio-shortcuts { display: none; } }
 
 /* IDE Command Palette */
 .cmd-palette {
@@ -745,7 +732,6 @@ body.resizing-row { user-select: none; cursor: row-resize !important; }
 
 .pane-label { min-height: 36px !important; padding: 5px 14px !important; }
 .feed-head { padding: 12px 14px 10px; }
-.feed-head h1 { font-size: clamp(16px,1.35vw,21px); }
 .feed-head .search { margin-top: 8px; padding: 3px 8px; }
 .message { padding: 10px 14px; border-left: 3px solid transparent; transition: background .12s; }
 .message[aria-current="true"] { border-left-color: var(--accent); }
@@ -849,18 +835,6 @@ body.resizing-row { user-select: none; cursor: row-resize !important; }
 }
 .starter-title { font: 650 14px/1.35 var(--sans); color: var(--accent); }
 .starter-desc { font: 400 12.5px/1.45 var(--sans); color: var(--dim); }
-.welcome-tips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
-.welcome-tip {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 3px 10px;
-  border: 1px solid var(--line); border-radius: 999px; background: var(--main);
-  color: var(--dim); font: 550 12px/1.35 var(--sans); cursor: pointer; transition: border-color .12s, background .12s;
-}
-.welcome-tip:hover { border-color: var(--accent); background: var(--active); color: var(--accent); }
-.welcome-tip kbd {
-  font: 600 11px/1.2 var(--mono); padding: 1px 5px; border-radius: 4px;
-  background: var(--side); border: 1px solid var(--line); color: var(--text);
-}
-.welcome-tip:hover kbd { border-color: var(--accent); color: var(--accent); }
 
 /* Clustered Project Switcher Drawer */
 .project-drawer { width: min(440px, 94vw); }

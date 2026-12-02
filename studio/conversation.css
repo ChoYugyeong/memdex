@@ -36,8 +36,11 @@ body.sidebar-collapsed:not(.studio-ide) #message-workspace {grid-template-column
 .feed,.reader {min-width:0;min-height:0;overflow:hidden}
 .feed {background:var(--side)}
 .feed-head {padding:12px 16px}
-.feed-head h1 {font:650 16px/1.5 var(--sans)}
-.feed-head .search {margin-top:10px;padding:0 10px;background:var(--main)}
+.feed-head #scope {display:none}
+.feed #feed-heading {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.feed .pane-label .compose-new {flex:none}
+.feed-head .search {margin-top:0;padding:0 10px;background:var(--main)}
+.feed-head #scope-info:not([hidden]) {margin:0 0 8px;overflow-wrap:anywhere}
 .search input {min-height:44px;font-size:15px}
 .feed .message {padding:16px;border-left:3px solid transparent;min-width:0}
 .feed .message[aria-current=true] {background:var(--active);border-left-color:var(--accent)}
@@ -119,7 +122,7 @@ button.run-step:hover {background:var(--surface)}
   body.sidebar-collapsed #message-workspace>.explorer {overflow:auto}
   .mobile-nav {display:flex;min-height:44px}.mobile-nav button {font-size:14px;min-height:44px}
   .reader>#reader {padding:16px}.reader>.inline-compose,.feed>.inline-compose {padding:8px 12px 12px;max-height:55%;overflow-y:auto}
-  .studio-bar {padding:6px 12px;flex-wrap:nowrap}.studio-shortcuts,.studio-counts {display:none}
+  .studio-bar {padding:6px 12px;flex-wrap:nowrap}.studio-counts {display:none}
   .studio-bar> :not(.studio-sidebar-btn):not(.project-trigger):not(.studio-palette-trigger):not(.studio-notice) {display:none}
   .studio-bar .project-trigger {flex:1;min-width:0;max-width:none}.studio-bar .studio-palette-trigger {flex:none;margin-left:auto}
   .studio-bar .studio-notice:empty {display:none}
@@ -143,6 +146,12 @@ button.run-step:hover {background:var(--surface)}
   .reader>.inline-compose {max-height:57%}.reader>#reader {min-height:140px}
 }
 @media (max-height:650px) {
+  body.qa-open,body:has(.studio-terminal:not([hidden])) {height:auto;min-height:100dvh;overflow:auto}
+  body:has(.studio-terminal:not([hidden])) #message-workspace {min-height:620px}
+  .reader>#reader {min-height:0}
+}
+/* At high zoom, let the window scroll once the panels no longer fit together. */
+@media (max-height:460px) {
   body {height:auto;min-height:100dvh;overflow:auto}
   #message-workspace {min-height:620px}
   .reader>#reader {min-height:240px;max-height:55vh}
@@ -190,17 +199,30 @@ button.run-step:hover {background:var(--surface)}
 .compose-team {align-items:center}
 .session-transcript-note {margin:0;padding:12px 20px;border-top:1px solid var(--line);color:var(--dim);font:400 14px/1.5 var(--sans)}
 @media(min-width:791px){.reader .pane-label .reader-new {display:none}}
+.conversation-navigation {display:flex;flex:none;min-width:0}
+.conversation-navigation .chat-sources {flex:1;min-width:0}
 @media(max-width:790px){
-  .appbar {display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:0 6px;padding:4px 10px}
+  .appbar {display:grid;grid-template-columns:44px minmax(44px,1fr) auto auto;gap:0 6px;padding:4px 10px}
   .appbar .brand {display:none}.appbar .project-trigger {max-width:100%;width:fit-content}
-  .appbar .tools {grid-column:3;grid-row:1;flex-basis:auto;margin:0;gap:4px}
-  .appbar .view-switch {grid-column:1 / -1;grid-row:2}
+  .appbar .tools {flex-basis:auto;margin:0;gap:4px}
+  .appbar .tools button,.appbar .view-switch button {min-width:44px;white-space:nowrap}
+  .appbar .view-switch button {padding-inline:8px}
   .appbar .tools #connection,.appbar .tools .studio-palette-trigger::after {display:none}
   .appbar .tools .studio-activity-pill {max-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .conversation-navigation .mobile-nav {align-items:center;flex:none;border-inline-end:1px solid var(--line)}
+  .conversation-navigation .mobile-nav button {flex:none;min-width:44px;padding-inline:8px;white-space:nowrap}
   #studio-tools-panel {top:50px}
   .reader>.inline-compose {padding:4px 12px 8px}
   .reader .entry[data-role=user] {max-width:96%}
   .reader .pane-label {gap:6px;padding-inline:10px}
+}
+@media(max-width:599px){
+  .appbar {grid-template-columns:44px minmax(44px,1fr) auto}
+  .appbar .tools {grid-column:3;grid-row:1}
+  .appbar .view-switch {grid-column:1 / -1;grid-row:2}
+  .conversation-navigation {flex-direction:column}
+  .conversation-navigation .mobile-nav button {flex:1}
+  .conversation-navigation .chat-sources {flex:auto}
 }
 
 /* Chat list rows: one title line and one preview line, so more chats fit. Seat chips follow the theme. */

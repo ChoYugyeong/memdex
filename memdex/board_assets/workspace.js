@@ -103,6 +103,7 @@ let data = {tasks:[], sessions:[], messages:[], more:false}, history = new Map()
 let scope = {type:"all"}, selected = null, thread = [], threadStatus = "select";
 let more = false, paging = false, paused = false, status = "loading", lastState = "";
 let threadRequest = 0, refreshing = false, findEarlier = false;
+let openingEntry = null;
 const folded = new Set();
 let studioNewChat = false;
 let studioModelTab = "";
@@ -189,6 +190,7 @@ function pane(name) {
   document.body.dataset.pane = name;
   document.querySelectorAll("[data-pane-target]").forEach(b =>
     b.setAttribute("aria-current", String(b.dataset.paneTarget === name)));
+  if (name === "reader" && openingEntry !== null) requestAnimationFrame(alignOpeningEntry);
 }
 function setScope(type, key) {
   if (window.memdexStudio) studioNewChat=true;
@@ -210,10 +212,22 @@ function identity(key) {
   if (chat?.agent === "studio-user") return agent(key);
   return chat && key.startsWith("route:") ? chat.agent + " · " + key.slice(-8) : key || t("everyone");
 }
+const dateFormats = new Map();
 function date(stamp, full=false) {
   if (stamp == null) return "";
-  return new Date(stamp * 1000).toLocaleString(korean ? "ko-KR" : undefined,
-    {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit", ...(full ? {year:"numeric"} : {})});
+  const when = new Date(stamp * 1000), now = new Date();
+  if (!Number.isFinite(when.getTime())) return "";
+  const showYear = full || when.getFullYear() !== now.getFullYear();
+  const showDay = showYear || when.getMonth() !== now.getMonth() || when.getDate() !== now.getDate();
+  const locale = korean ? "ko-KR" : "en";
+  const key = locale + (full ? "-full" : showYear ? "-year" : showDay ? "-day" : "-time");
+  if (!dateFormats.has(key)) {
+    dateFormats.set(key, new Intl.DateTimeFormat(locale, {
+      ...(showYear && {year:"numeric"}), ...(showDay && {month:"short", day:"numeric"}),
+      ...((full || !showYear) && {hour:"numeric", minute:"2-digit"})
+    }));
+  }
+  return dateFormats.get(key).format(when);
 }
 function textUI() {
   document.documentElement.lang = korean ? "ko" : "en";
@@ -565,21 +579,7 @@ function renderWelcome() {
     b.onclick = () => document.dispatchEvent(new CustomEvent("studio-starter-prompt", { detail: s }));
     grid.append(b);
   }
-  const tips = node("div", "welcome-tips");
-  for (const [k, labelText, evt] of [
-    ["@", korean ? "파일 첨부" : "Attach file", "studio-cmd-attach-file"],
-    ["/", korean ? "프롬프트 템플릿" : "Templates", "studio-cmd-slash-menu"],
-    ["Ctrl+M", korean ? "세부 모델" : "Model details", "studio-cmd-model-details"],
-    ["Ctrl+K", korean ? "명령 팔레트" : "Command Palette", "studio-open-palette"],
-    ["Ctrl+Shift+S", korean ? "스킬 레지스트리" : "Skills Registry", "studio-open-skills"],
-  ]) {
-    const pill = node("button", "welcome-tip");
-    pill.type = "button";
-    pill.append(node("kbd", "", k), document.createTextNode(" " + labelText));
-    pill.onclick = () => document.dispatchEvent(new Event(evt));
-    tips.append(pill);
-  }
-  card.append(grid, tips);
+  card.append(grid);
   return card;
 }
 function conversationOrder(messages) {
@@ -647,8 +647,9 @@ function reader() {
     if (!isHuman) whoGroup.append(...seatsFor(m.from).map(seat => seatChip(seat, false)));
     if(step)whoGroup.append(node("span","entry-phase",`${step.position+1}. ${window.studioCollaboration?.stageName(step.stage) || step.stage}`));
     else if(!isStudio)whoGroup.append(node("span","entry-target","→ " + agent(m.to)));
-    const stamp=node("time","small",date(m.time,true));
-    stamp.title="#"+m.id+(m.reply ? " · "+t("reply")+" #"+m.reply : "");whoGroup.append(stamp);
+    const stamp=node("time","small",date(m.time));
+    stamp.title=[date(m.time,true), "#"+m.id, m.reply && t("reply")+" #"+m.reply].filter(Boolean).join(" · ");
+    whoGroup.append(stamp);
     const actGroup = node("div","entry-actions");
     if (window.memdexStudio && !new URL(location.href).searchParams.has("history")) {
       const quoteBtn = node("button","entry-copy",korean ? "인용" : "Quote");
@@ -729,6 +730,25 @@ function scrollToLatest() {
   transcript.scrollTop = transcript.scrollHeight;
   setUnreadReplies(0);
 }
+function alignOpeningEntry() {
+  if (openingEntry === null || !transcript.clientHeight) return;
+  let entry = el("entry-"+openingEntry);
+  openingEntry = null;
+  if (!entry) return;
+  const origin = transcript.getBoundingClientRect().top - transcript.scrollTop;
+  const limit = transcript.scrollHeight - transcript.clientHeight;
+  // Near the end, a clamped jump can leave the preceding message cut in half.
+  // Start on the nearest whole entry that fits, scrolling only the transcript.
+  while (entry.previousElementSibling) {
+    const previous = entry.previousElementSibling;
+    const top = entry.getBoundingClientRect().top;
+    const inset = Math.min(8, Math.max(0, top - previous.getBoundingClientRect().bottom));
+    const offset = top - origin - inset;
+    if (offset <= limit) {transcript.scrollTop = offset; return;}
+    entry = previous;
+  }
+  transcript.scrollTop = 0;
+}
 if (window.memdexStudio) {
   jumpToReply.onclick = () => {
     scrollToLatest();
@@ -801,9 +821,9 @@ async function readThread(id, scroll) {
     if (JSON.stringify(result.messages) !== JSON.stringify(thread)) updateThread(result.messages);
     if (scroll) {
       if (window.memdexStudio) {
-        const latestQuestion=thread.findLast(m=>m.from==="studio-user" || session(m.from)?.agent==="studio-user");
-        if(latestQuestion?.id===thread[0]?.id)transcript.scrollTop=0;
-        else (el("entry-"+latestQuestion?.id) || el("entry-"+id))?.scrollIntoView({block:"start"});
+        const latestQuestion = thread.findLast(m => m.from === "studio-user" || session(m.from)?.agent === "studio-user");
+        openingEntry = latestQuestion?.id ?? id;
+        alignOpeningEntry();
       }
       else el("entry-"+id)?.scrollIntoView({block:"nearest"});
     }
@@ -813,6 +833,7 @@ async function readThread(id, scroll) {
 }
 function choose(id) {
   if (selected === id) return;
+  openingEntry = null;
   setUnreadReplies(0);
   selected = id; thread = []; threadStatus = id === null ? "select" : "loading"; ++threadRequest;
   reader();
@@ -821,6 +842,11 @@ function choose(id) {
 function render() {
   const focused = document.activeElement?.dataset.key;
   explorer(); feed(); reader();
+  if (window.memdexStudio) {
+    const heading = el("feed-heading");
+    heading.textContent = scope.type === "all" && !studioModelTab ? t("messages") : el("scope").textContent;
+    heading.title = heading.textContent;
+  }
   if (focused) document.querySelector('[data-key="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
 }
 async function refresh() {

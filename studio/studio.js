@@ -339,6 +339,14 @@
   toolbar.append(switches,themeBtn,el("pause"),el("language"));
   appTools.append(paletteBtn,toolsButton);
   appbar.after(notice);
+  document.addEventListener("DOMContentLoaded", () => {
+    const panels = document.querySelector(".mobile-nav");
+    const sources = document.querySelector(".chat-sources");
+    if (!sources) return;
+    const navigation = node("div", "conversation-navigation");
+    panels.before(navigation);
+    navigation.append(panels, sources);
+  }, {once:true});
 
   // Persisted UI appearance preferences (font scale & compact density)
   let fontScale = (() => { try { return localStorage.getItem("memdex.studio.fontScale") || "100"; } catch { return "100"; } })();
@@ -1675,7 +1683,7 @@
       document.dispatchEvent(new CustomEvent("studio-open-chat",{detail:latest}));
       await readThread(latest.id,false);
       if(selected!==latest.id)return;
-      el("entry-"+hit.id)?.scrollIntoView({block:"nearest"});
+      el("entry-"+hit.id)?.scrollIntoView({block:"start", container:"nearest"});
       const composer=el("compose-body");
       if(composer?.getClientRects().length)composer.focus({preventScroll:true});
       else {el("reader-heading").tabIndex=-1;el("reader-heading").focus({preventScroll:true});}
@@ -1734,6 +1742,7 @@
       {id:"view-qa", group:label("Views","화면"), title:label("Open Review Studio (QA)","QA 리뷰 스튜디오 열기"), hint:"Alt+2", run:()=>el("view-qa").click()},
       {id:"search-chats", group:label("Views","화면"), title:label("Search project chats","프로젝트 대화 검색"), hint:"Ctrl+Shift+F", run:()=>{ensureConversationsView();pane("feed");el("search")?.focus();el("search")?.select();}},
       {id:"toggle-sidebar", group:label("IDE","IDE"), title:sidebarCollapsed ? label("Show Explorer sidebar","탐색기 사이드바 보이기") : label("Hide Explorer sidebar","탐색기 사이드바 숨기기"), hint:"Ctrl+B", run:toggleSidebar},
+      {id:"palette", group:label("IDE","IDE"), title:label("Open command palette","명령 팔레트 열기"), hint:"Ctrl+K / Ctrl+Shift+P", run:openPalette},
       {id:"toggle-term", group:label("IDE","IDE"), title:label("Toggle Integrated Terminal","통합 터미널 열기/닫기"), hint:"Ctrl+` / Ctrl+J", run:toggleTerminal},
       {id:"reset-layout", group:label("IDE","IDE"), title:label("Reset split pane layout","패널 크기 레이아웃 초기화"), hint:"", run:()=>{layout={};applyLayout();saveLayout();document.dispatchEvent(new Event("studio-cmd-reset-compose"));showToast(label("Layout reset","레이아웃 초기화됨"));}},
       {id:"toggle-theme", group:label("IDE","IDE"), title:dark ? label("Switch to Studio Light theme","Studio 라이트 테마로 전환") : label("Switch to Ledger Dark theme","Ledger 다크 테마로 전환"), hint:"", run:()=>applyTheme(dark?"light":"dark")},
@@ -1794,7 +1803,6 @@
     palInput.placeholder = goto ? label("Go to a task (#12), seat, chat or project","작업(#12), 자리, 대화, 프로젝트로 이동")
                                 : label("Search chats, commands or projects","대화 내용, 명령, 프로젝트 검색");
     palInput.setAttribute("aria-label",palInput.placeholder);palette.setAttribute("aria-label",palInput.placeholder);
-    palFoot.textContent = label("↑↓ Navigate · Enter Run · Esc Close", "↑↓ 이동 · Enter 실행 · Esc 닫기");
     drawPalette(); if (!palette.open) palette.showModal(); palInput.focus();
   }
   paletteBtn.onclick = openPalette;
@@ -1918,26 +1926,9 @@
   document.addEventListener("studio-toggle-sidebar", toggleSidebar);
   document.addEventListener("studio-toggle-terminal", toggleTerminal);
 
-  // Interactive IDE Status Bar shortcuts in footer
-  const statusShortcuts = node("nav", "studio-shortcuts");
-  document.querySelector(".studio-version")?.before(statusShortcuts);
+  // The keyboard guide lives inside the palette and follows the current language.
   function renderStatusShortcuts() {
-    statusShortcuts.setAttribute("aria-label", label("Quick shortcuts", "빠른 바로 가기"));
-    const items = [
-      { k: "Ctrl+K", t: label("Palette", "팔레트"), run: togglePalette },
-      { k: "Ctrl+,", t: label("Settings", "설정"), run: () => openSettingsModal("projects") },
-      { k: "Ctrl+Shift+S", t: label("Skills", "스킬"), run: toggleSkills },
-      { k: "Ctrl+M", t: label("Models", "세부 모델"), run: () => { ensureConversationsView(); document.dispatchEvent(new Event("studio-cmd-model-details")); } },
-      { k: "Ctrl+B", t: label("Sidebar", "사이드바"), run: toggleSidebar },
-      { k: "Ctrl+`", t: label("Terminal", "터미널"), run: toggleTerminal },
-      { k: "Ctrl+N", t: label("New chat", "새 대화"), run: () => { ensureConversationsView(); document.dispatchEvent(new Event("studio-cmd-new-chat")); } },
-    ];
-    statusShortcuts.replaceChildren(...items.map(item => {
-      const b = node("button", "shortcut-pill"); b.type = "button";
-      b.append(node("kbd", "", item.k), document.createTextNode(" " + item.t));
-      b.onclick = item.run;
-      return b;
-    }));
+    palFoot.textContent = label("↑↓ Navigate · Enter Run · Esc Close", "↑↓ 이동 · Enter 실행 · Esc 닫기");
   }
   // Activity rail: one place on the left for the screens that used to sit in the app bar, the Tools menu and shortcuts.
   const rail = node("nav", "studio-rail");
