@@ -20,7 +20,13 @@ const words = {
   owner:["Owner","담당"], blocker:["Blocked by","차단 사유"], criterion:["Acceptance","완료 기준"],
   expand:["Expand","펼치기"], collapse:["Collapse","접기"], local:["Local workspace","로컬 작업 공간"],
   todo:["To do","할 일"], in_progress:["In progress","진행 중"], blocked:["Blocked","차단됨"],
-  reported:["Reported","결과 보고"], verified:["Verified","검증 완료"], self_verified:["Self-verified","자체 검증"]
+  reported:["Reported","결과 보고"], verified:["Verified","검증 완료"], self_verified:["Self-verified","자체 검증"],
+  stepReport:["Reported","보고"], stepSelf:["Self-check","자기 확인"], stepPeer:["Peer check","교차 확인"],
+  stepWaiting:["waiting","대기"], stepBy:["by","확인자"], seat:["Seat","자리"], history:["History","이력"],
+  handover:["handed to","넘김"], unassigned:["no owner","담당 없음"],
+  ev_created:["created","등록"], ev_start:["started","시작"], ev_block:["blocked","차단"], ev_report:["reported","보고"],
+  ev_verify:["checked","확인"], ev_reopen:["reopened","다시 열림"], ev_assign:["assigned","배정"],
+  ev_auto_started:["started (child began)","시작(하위 작업 시작)"], ev_auto_reopened:["reopened (child reopened)","다시 열림(하위 작업)"]
 };
 if (window.memdexStudio) Object.assign(words, {
   showReply:["View new reply","새 답장 보기"], newReply:["A new reply is available.","새 답장이 도착했어요."],
@@ -79,6 +85,7 @@ function archivedPage(endpoint) {
   }
   const rows = action === "history" ? archive.messages.filter(m => m.id < id) : archive.messages;
   return {project:archive.project, tasks:archive.tasks, sessions:archive.sessions, team:archive.team || [],
+          events:archive.events || [],
           messages:rows.slice(0,archive.pageSize).map(m => ({...m, body:m.body.replace(/\s+/g," ").slice(0,240)})),
           more:rows.length > archive.pageSize};
 }
@@ -121,6 +128,60 @@ function seatChip(seat, full) {
   chip.title = [t("team")+" · "+seat.role, seat.agent, seat.model || t("seatDefault"), seat.does].filter(Boolean).join(" · ");
   return chip;
 }
+const stateMarks = {todo:"○", in_progress:"◐", blocked:"✕", reported:"△", self_verified:"✓", verified:"✓✓"};
+function stateMark(status) {
+  const mark = node("span","task-state",stateMarks[status] || "○");
+  mark.dataset.status = status;
+  mark.setAttribute("role","img");
+  mark.setAttribute("aria-label", t(status));
+  return mark;
+}
+function taskCard(task) {
+  const card = node("div","task-card"), head = node("div","task-head");
+  const status = node("span","task-status"); status.dataset.status = task.status;
+  status.append(stateMark(task.status), node("span","",t(task.status)));
+  head.append(status, node("span","task-fact",t("owner")+" · "+(task.owner || t("unassigned"))));
+  const seat = (data.team || []).find(item => item.tasks.includes(task.id));
+  if (seat) head.append(seatChip(seat, false));
+  card.append(head);
+  const steps = node("ol","task-steps");
+  const step = (label, done, who, when, evidence) => {
+    const li = node("li","task-step"); li.dataset.done = String(done);
+    li.append(node("span","task-step-mark",done ? "✓" : "–"),
+              node("span","task-step-name",label + " · " + (done ? [who, when && date(when,true)].filter(Boolean).join(" · ") : t("stepWaiting"))));
+    if (done && evidence) li.append(node("p","task-evidence",evidence));
+    steps.append(li);
+  };
+  const reportedDone = ["reported","self_verified","verified"].includes(task.status);
+  step(t("stepReport"), reportedDone, task.reporter, task.reported_at, task.report_evidence);
+  const self = task.status === "self_verified", peer = task.status === "verified";
+  step(t("stepSelf"), self, task.verifier, task.verified_at, self ? task.verification_evidence : "");
+  step(t("stepPeer"), peer, task.verifier, task.verified_at, peer ? task.verification_evidence : "");
+  card.append(steps);
+  for (const [label, value] of [[t("blocker"), task.blocker], [t("criterion"), task.criterion]]) {
+    if (!value) continue;
+    const row = node("p","task-fact"); row.append(node("strong","",label+" · "), value); card.append(row);
+  }
+  const events = (data.events || []).filter(item => item.task === task.id).reverse();
+  if (events.length) {
+    const fold = node("details","task-history"); fold.dataset.id = "task-history";
+    fold.open = taskHistoryOpen;
+    fold.addEventListener("toggle", () => { taskHistoryOpen = fold.open; });
+    fold.append(node("summary","",t("history")+" · "+events.length));
+    const list = node("ol","task-events");
+    for (const event of events) {
+      const li = node("li","task-event"); li.dataset.action = event.action;
+      const what = event.action === "assign"
+        ? event.actor + " → " + event.detail.replace(/^assigned to /,"") + " · " + t("handover")
+        : event.actor + " · " + t("ev_"+event.action) + (event.detail && event.action !== "created" ? " · " + event.detail : "");
+      li.append(node("span","small",date(event.at,true)), node("span","task-event-text",what));
+      list.append(li);
+    }
+    fold.append(list); card.append(fold);
+  }
+  return card;
+}
+let taskHistoryOpen = false;
 function pane(name) {
   document.body.dataset.pane = name;
   document.querySelectorAll("[data-pane-target]").forEach(b =>
@@ -198,7 +259,7 @@ function explorer() {
       const item = button("nav-row", "task-" + task.id, scope.type === "task" && scope.key === task.id,
                           () => setScope("task", task.id));
       item.title = "#" + task.id + " · " + task.title + " · " + t(task.status);
-      item.append(node("span","small","#"+task.id), node("span","nav-name",task.title));
+      item.append(stateMark(task.status), node("span","small","#"+task.id), node("span","nav-name",task.title));
       line.append(item); li.append(line);
       if (children.has(task.id) && !folded.has(task.id)) li.append(tree(task.id));
       ul.append(li);
@@ -244,7 +305,7 @@ function presence() {
     dot.classList.toggle("on", Date.now()/1000 - Number(dot.dataset.seen) < 600));
 }
 function feed() {
-  let title = t("all"), details = "", taskIds;
+  let title = t("all"), details = "", taskIds, card = null;
   if (studioModelTab) title = modelName(studioModelTab) || title;
   if (scope.type === "chat") {
     const chat = session(scope.key);
@@ -254,8 +315,7 @@ function feed() {
     const task = data.tasks.find(item => item.id === scope.key);
     if (task) {
       title = "#"+task.id+" "+task.title;
-      details = [t(task.status), task.owner && t("owner")+" · "+task.owner, task.blocker && t("blocker")+" · "+task.blocker,
-                 task.criterion && t("criterion")+" · "+task.criterion].filter(Boolean).join("\n");
+      card = taskCard(task);
     }
     taskIds = new Set([scope.key]);
     const descendants = [scope.key];
@@ -278,7 +338,9 @@ function feed() {
                 .filter(Boolean).join("\n");
     }
   }
-  el("scope").textContent = title; el("scope-info").textContent = details; el("scope-info").hidden = !details;
+  el("scope").textContent = title;
+  if (card) el("scope-info").replaceChildren(card); else el("scope-info").textContent = details;
+  el("scope-info").hidden = !details && !card;
   const query = el("search").value.trim().toLowerCase();
   const matchedRoots = new Set();
   if (studioModelTab) {

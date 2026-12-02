@@ -48,7 +48,15 @@ def _explorer(data, project):
         if row["agent"] not in routed:
             sessions.append({"key": row["agent"], "agent": row["agent"], "checkout": "",
                              "label": "", "task": None, "seen": row["last_seen_at"]})
-    return {"project": project.name, "tasks": [dict(t) for t in data.tasks], "team": data.team,
+    tasks = []
+    for row in data.tasks:
+        task = dict(row)
+        for name in ("report_evidence", "verification_evidence"):
+            task[name] = (task.get(name) or "")[:600]
+        tasks.append(task)
+    events = [{"task": e["task_id"], "actor": e["actor"], "action": e["action"],
+               "detail": (e["detail"] or "")[:200], "at": e["created_at"]} for e in data.events]
+    return {"project": project.name, "tasks": tasks, "team": data.team, "events": events,
             "sessions": sorted(sessions, key=lambda s: -(s["seen"] or 0))}
 
 

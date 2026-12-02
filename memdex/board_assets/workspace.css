@@ -203,3 +203,24 @@ body.qa-open .mobile-nav {display:none}
 #qa-settings {margin-bottom:10px}
 #qa-workspace:not(.settings-closed) #qa-settings {display:none}
 @media(max-width:740px){.qa-compose-grid{grid-template-columns:minmax(0,1fr)}#qa-submit{flex-direction:column;align-items:stretch}}
+
+/* Task state: a shape and a colour per state, and the report -> check steps on the task card. */
+.task-state {flex:none;min-width:20px;text-align:center;font:700 12px/1 var(--mono);color:var(--muted)}
+.task-state[data-status="in_progress"] {color:var(--amber)}
+.task-state[data-status="blocked"] {color:var(--state-bad,#ff8f7a)}
+.task-state[data-status="reported"] {color:var(--amber)}
+.task-state[data-status="self_verified"],.task-state[data-status="verified"] {color:var(--green)}
+.task-card {display:grid;gap:8px;white-space:normal;max-height:42vh;overflow:auto}
+.task-head {display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.task-status {display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:4px;padding:2px 8px;font-weight:600}
+.task-fact {margin:0;overflow-wrap:anywhere}
+.task-steps,.task-events {list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.task-step {display:grid;grid-template-columns:20px 1fr;gap:0 6px}
+.task-step-mark {text-align:center;font-weight:700;color:var(--muted)}
+.task-step[data-done="true"] .task-step-mark {color:var(--green)}
+.task-step[data-done="false"] .task-step-name {color:var(--muted)}
+.task-evidence {grid-column:2;margin:2px 0 0;max-height:7.5em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-left:2px solid var(--line);padding-left:8px}
+.task-history summary {cursor:pointer;padding:4px 0}
+.task-event {display:flex;flex-wrap:wrap;gap:2px 10px}
+.task-event-text {min-width:0;overflow-wrap:anywhere}
+.task-event[data-action="assign"] .task-event-text {font-weight:600}

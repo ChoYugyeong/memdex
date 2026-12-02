@@ -29,6 +29,7 @@ class Snapshot:
     messages: list = field(default_factory=list)
     message_tasks: dict = field(default_factory=dict)
     team: list = field(default_factory=list)
+    events: list = field(default_factory=list)
 
 
 def snapshot(path, project, limit, message_id=None, *, before=None, thread=False, task_links=False):
@@ -68,13 +69,19 @@ def snapshot(path, project, limit, message_id=None, *, before=None, thread=False
                 result.message_tasks = _message_tasks(db, project.key, result.messages)
         if message_id is None and before is None and "tasks" in tables:
             result.tasks = db.execute(
-                "SELECT id,parent_id,title,status,owner,blocker,criterion FROM tasks WHERE project=? "
+                "SELECT id,parent_id,title,status,owner,blocker,criterion,reporter,verifier,report_evidence,"
+                "verification_evidence,reported_at,verified_at FROM tasks WHERE project=? "
                 "ORDER BY status IN ('verified','self_verified'), updated_at DESC,id", key).fetchall()
         if message_id is None and before is None and "sessions" in tables:
             result.sessions = db.execute("SELECT agent,last_seen_at FROM sessions WHERE project=? "
                                          "ORDER BY last_seen_at DESC,agent", key).fetchall()
         if message_id is None and before is None:
             result.team = _team(db, project.key, result.tasks)
+        if message_id is None and before is None and "task_events" in tables:
+            # The newest steps of the ledger: who started, reported, checked or handed over which task.
+            result.events = db.execute(
+                "SELECT task_id,actor,action,detail,created_at FROM task_events WHERE project=? "
+                "ORDER BY id DESC LIMIT 300", key).fetchall()
     return result
 
 
