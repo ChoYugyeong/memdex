@@ -369,6 +369,8 @@ function feed() {
     }
   }
   el("scope").textContent = title;
+  // Studio's side panel shows the task card when it is open; the list column then keeps one status line.
+  if (card && window.studioSideOpen?.()) { card = null; details = t(data.tasks.find(item => item.id === scope.key)?.status || ""); }
   if (card) el("scope-info").replaceChildren(card); else el("scope-info").textContent = details;
   el("scope-info").hidden = !details && !card;
   const query = el("search").value.trim().toLowerCase();
@@ -842,6 +844,7 @@ function choose(id) {
 function render() {
   const focused = document.activeElement?.dataset.key;
   explorer(); feed(); reader();
+  document.dispatchEvent(new Event("memdex-render"));
   if (window.memdexStudio) {
     const heading = el("feed-heading");
     heading.textContent = scope.type === "all" && !studioModelTab ? t("messages") : el("scope").textContent;

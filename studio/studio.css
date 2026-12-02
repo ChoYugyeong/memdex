@@ -1161,5 +1161,34 @@ body.studio-rail-on .appbar .view-switch {display:none}
   .studio-rail {display:none}
   body.studio-rail-on .appbar .view-switch {display:flex}
 }
-/* The rail carries these screens now, so the footer keeps the facts and drops the shortcut buttons. */
-body.studio-rail-on .studio-shortcuts {display:none}
+
+/* Side panel on the right: tabs for the selected task, the team and the ledger history. */
+body.studio-side-on {padding-right:340px;box-sizing:border-box}
+.studio-side {position:fixed;right:0;top:0;bottom:0;width:340px;z-index:5;display:flex;flex-direction:column;min-height:0;
+  background:var(--side);border-left:1px solid var(--line);color:var(--text)}
+.studio-side[hidden] {display:none}
+.side-head {display:flex;align-items:stretch;border-bottom:1px solid var(--line);flex:none}
+.side-tabs {display:flex;flex:1;min-width:0}
+.side-tab {flex:1;text-align:center;min-height:44px;padding:0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;font-size:14px;cursor:pointer}
+.side-tab[aria-selected="true"] {color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.side-close {width:44px;min-height:44px;border:0;background:transparent;color:var(--muted);font-size:20px;cursor:pointer}
+.side-tab:hover,.side-close:hover,.side-row:hover {background:var(--active);color:var(--text)}
+.side-tab:focus-visible,.side-close:focus-visible,.side-row:focus-visible,.side-back:focus-visible,.side-body:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.side-body {flex:1;min-height:0;overflow:auto;padding:12px;display:grid;gap:14px;align-content:start;font-size:14px}
+.side-body .task-card {max-height:none;overflow:visible}
+.side-section h3,.side-title {margin:0 0 6px;font-size:13px;font-weight:600;color:var(--dim)}
+.side-title {font-size:15px;color:var(--text);overflow-wrap:anywhere}
+.side-list {list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.side-row {display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:var(--text);
+  font:inherit;text-align:left;cursor:pointer}
+.side-row-name {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-event {flex-direction:column;align-items:flex-start;gap:0}.side-event .side-row-name {max-width:100%}
+.side-event[data-action="assign"] .side-row-name {font-weight:600}
+.side-fact {margin:2px 8px;overflow-wrap:anywhere;color:var(--dim)}.side-dim {color:var(--muted)}
+.side-back {justify-self:start;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--text);font:inherit;cursor:pointer}
+.side-body .empty {margin:0;color:var(--muted)}
+.rail-btn[aria-pressed="true"] {color:var(--accent);background:var(--active)}
+@media (max-width:1000px) {
+  body.studio-side-on {padding-right:0}
+  .studio-side {width:min(340px,100vw);box-shadow:-8px 0 24px #0003;z-index:9}
+}

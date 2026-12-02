@@ -1864,6 +1864,9 @@
       if (code === "Digit1") { e.preventDefault(); e.stopPropagation(); el("view-messages")?.click(); return; }
       if (code === "Digit2") { e.preventDefault(); e.stopPropagation(); el("view-qa")?.click(); return; }
     }
+    if (mod && e.altKey && !e.shiftKey && (code === "KeyB" || key === "b")) {
+      e.preventDefault(); e.stopPropagation(); toggleSide(); return;
+    }
     if (!mod || e.altKey) return;
     if ((!e.shiftKey && (code === "KeyK" || key === "k")) || (e.shiftKey && (code === "KeyP" || key === "p"))) {
       e.preventDefault(); e.stopPropagation(); togglePalette(); return;
@@ -1930,11 +1933,128 @@
   function renderStatusShortcuts() {
     palFoot.textContent = label("↑↓ Navigate · Enter Run · Esc Close", "↑↓ 이동 · Enter 실행 · Esc 닫기");
   }
+  // Side panel: one docked area on the right with tabs for the selected task, the team and the ledger history.
+  const side = node("aside", "studio-side"); side.hidden = true;
+  const sideTabs = node("div", "side-tabs"); sideTabs.setAttribute("role", "tablist");
+  const sideBody = node("div", "side-body"); sideBody.setAttribute("role", "tabpanel"); sideBody.id = "studio-side-body"; sideBody.tabIndex = 0;
+  const sideClose = node("button", "side-close", "×"); sideClose.type = "button";
+  const sideHead = node("div", "side-head"); sideHead.append(sideTabs, sideClose);
+  side.append(sideHead, sideBody);
+  const sideNames = {task:["Task","작업"], team:["Team","팀"], history:["History","이력"]};
+  let sideTab = "task", sideOpen = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem("memdex.studio.side.v1") || "{}");
+    if (sideNames[saved.tab]) sideTab = saved.tab;
+    sideOpen = Boolean(saved.open);
+  } catch {}
+  const sideButtons = new Map();
+  for (const id of Object.keys(sideNames)) {
+    const b = node("button", "side-tab"); b.type = "button"; b.setAttribute("role", "tab"); b.id = "studio-side-tab-" + id;
+    b.setAttribute("aria-controls", sideBody.id);
+    b.onclick = () => { sideTab = id; drawSide(); saveSide(); };
+    b.onkeydown = e => {
+      const ids = Object.keys(sideNames), at = ids.indexOf(id);
+      const next = e.key === "ArrowRight" ? ids[(at + 1) % ids.length] : e.key === "ArrowLeft" ? ids[(at + ids.length - 1) % ids.length] : "";
+      if (!next) return;
+      e.preventDefault(); sideTab = next; drawSide(); saveSide(); sideButtons.get(next).focus();
+    };
+    sideButtons.set(id, b); sideTabs.append(b);
+  }
+  function saveSide() { try { localStorage.setItem("memdex.studio.side.v1", JSON.stringify({tab:sideTab, open:sideOpen})); } catch {} }
+  function sideSection(title, rows, empty) {
+    const box = node("section", "side-section");
+    box.append(node("h3", "", title + " · " + rows.length));
+    if (rows.length) { const list = node("ul", "side-list"); list.append(...rows); box.append(list); }
+    else box.append(node("p", "empty", empty));
+    return box;
+  }
+  function sideTaskRow(task) {
+    const li = node("li"), b = node("button", "side-row"); b.type = "button";
+    b.append(stateMark(task.status), node("span", "small", "#" + task.id), node("span", "side-row-name", task.title));
+    b.title = "#" + task.id + " · " + task.title + " · " + t(task.status);
+    b.onclick = () => { ensureConversationsView(); setScope("task", task.id); };
+    li.append(b); return li;
+  }
+  function drawSide() {
+    for (const [id, b] of sideButtons) {
+      b.textContent = label(...sideNames[id]);
+      b.setAttribute("aria-selected", String(id === sideTab)); b.tabIndex = id === sideTab ? 0 : -1;
+    }
+    sideTabs.setAttribute("aria-label", label("Details", "세부 패널"));
+    side.setAttribute("aria-label", label("Details", "세부 패널"));
+    sideClose.title = label("Close panel (Ctrl+Alt+B)", "패널 닫기 (Ctrl+Alt+B)"); sideClose.setAttribute("aria-label", sideClose.title);
+    sideBody.setAttribute("aria-labelledby", "studio-side-tab-" + sideTab);
+    if (!sideOpen) return;
+    const keep = sideBody.scrollTop, tasks = data.tasks || [], parts = [];
+    if (sideTab === "task") {
+      const picked = scope.type === "task" && tasks.find(task => task.id === scope.key);
+      if (picked) {
+        const back = node("button", "side-back", "← " + label("All tasks", "작업 전체")); back.type = "button";
+        back.onclick = () => setScope("all");
+        parts.push(back, node("h3", "side-title", "#" + picked.id + " " + picked.title), taskCard(picked));
+      } else {
+        const of = status => tasks.filter(task => task.status === status).map(sideTaskRow);
+        parts.push(sideSection(label("Awaiting a check", "확인 대기"), of("reported"), label("No report is waiting.", "확인을 기다리는 보고가 없어요.")),
+                   sideSection(label("Blocked", "차단됨"), of("blocked"), label("Nothing is blocked.", "차단된 작업이 없어요.")),
+                   sideSection(label("In progress", "진행 중"), of("in_progress"), label("Nothing is in progress.", "진행 중인 작업이 없어요.")),
+                   sideSection(label("To do", "할 일"), of("todo"), label("Nothing is waiting to start.", "시작을 기다리는 작업이 없어요.")),
+                   sideSection(label("Checked", "확인 끝남"), [...of("self_verified"), ...of("verified")], label("Nothing has been checked yet.", "확인이 끝난 작업이 아직 없어요.")));
+      }
+    } else if (sideTab === "team") {
+      const seats = data.team || [];
+      if (!seats.length) parts.push(node("p", "empty", label("No seats yet. Add one with: memdex team set <role> <agent>", "아직 자리가 없어요. memdex team set <역할> <에이전트>로 추가하세요.")));
+      for (const seat of seats) {
+        const box = node("section", "side-section side-seat"), head = node("button", "side-row"); head.type = "button";
+        head.append(seatChip(seat, false), node("span", "side-row-name", seat.agent + (seat.model ? " · " + seat.model : "")));
+        head.onclick = () => { ensureConversationsView(); setScope("seat", seat.role); };
+        box.append(head);
+        for (const line of [seat.does, seat.guide && t("seatGuide") + " · #" + seat.guide, t(seat.launched ? "seatLaunched" : "seatOwn")]) {
+          if (line) box.append(node("p", "side-fact", line));
+        }
+        const open = tasks.filter(task => seat.tasks.includes(task.id)).map(sideTaskRow);
+        if (open.length) { const list = node("ul", "side-list"); list.append(...open); box.append(list); }
+        else box.append(node("p", "side-fact side-dim", t("seatTasks") + " · " + t("seatNone")));
+        parts.push(box);
+      }
+    } else {
+      const events = (data.events || []).slice(0, 80);
+      if (!events.length) parts.push(node("p", "empty", label("Nothing has happened on the task ledger yet.", "작업 장부에 아직 기록이 없어요.")));
+      else {
+        const list = node("ol", "side-list side-events");
+        for (const event of events) {
+          const li = node("li"), b = node("button", "side-row side-event"); b.type = "button"; b.dataset.action = event.action;
+          const what = event.action === "assign" ? event.actor + " → " + event.detail.replace(/^assigned to /, "") + " · " + t("handover")
+                                                 : event.actor + " · " + t("ev_" + event.action);
+          b.append(node("span", "small", "#" + event.task + " · " + date(event.at)), node("span", "side-row-name", what));
+          b.title = [date(event.at, true), event.detail].filter(Boolean).join(" · ");
+          b.onclick = () => { ensureConversationsView(); setScope("task", event.task); sideTab = "task"; drawSide(); saveSide(); };
+          li.append(b); list.append(li);
+        }
+        parts.push(list);
+      }
+    }
+    sideBody.replaceChildren(...parts); sideBody.scrollTop = keep;
+  }
+  function applySide(focus) {
+    side.hidden = !sideOpen;
+    document.body.classList.toggle("studio-side-on", sideOpen);
+    railButtons.get("side")?.setAttribute("aria-pressed", String(sideOpen));
+    drawSide(); saveSide();
+    if (window.memdexStudio && typeof feed === "function") feed();
+    if (focus && sideOpen) sideButtons.get(sideTab).focus();
+  }
+  function toggleSide() { sideOpen = !sideOpen; applySide(true); if (!sideOpen) railButtons.get("side")?.focus(); }
+  window.studioSideOpen = () => sideOpen;
+  sideClose.onclick = toggleSide;
+  side.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); toggleSide(); } });
+  document.addEventListener("memdex-render", drawSide);
+  document.body.append(side);
   // Activity rail: one place on the left for the screens that used to sit in the app bar, the Tools menu and shortcuts.
   const rail = node("nav", "studio-rail");
   const railIcons = {
     chat:"M4 5h16v11H9l-5 4z", review:"M5 4h14v16H5zM8.5 12l2.5 2.5 4.5-5", explorer:"M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z",
     goto:"M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 20 20", memory:"M6 4h12v16l-6-4-6 4z",
+    side:"M4 5h16v14H4zM14.5 5v14",
     skills:"M12 3l2.6 5.6L20 9.5l-4 4 1 6-5-2.8L7 19.5l1-6-4-4 5.4-.9z", terminal:"M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4",
     settings:"M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"
   };
@@ -1946,6 +2066,7 @@
     {id:"memory", en:"Project memory", ko:"프로젝트 기억", run:() => document.dispatchEvent(new Event("studio-open-memory"))},
     {id:"skills", en:"Skills (Ctrl+Shift+S)", ko:"스킬 (Ctrl+Shift+S)", run:toggleSkills},
     {id:"terminal", en:"Terminal (Ctrl+`)", ko:"터미널 (Ctrl+`)", run:toggleTerminal},
+    {id:"side", en:"Details panel: task, team, history (Ctrl+Alt+B)", ko:"세부 패널: 작업·팀·이력 (Ctrl+Alt+B)", run:() => toggleSide()},
     {id:"settings", en:"Settings (Ctrl+,)", ko:"설정 (Ctrl+,)", run:() => openSettingsModal("projects"), last:true}
   ];
   const railButtons = new Map();
@@ -1967,12 +2088,14 @@
       b.title = text; b.setAttribute("aria-label", text);
     }
     rail.setAttribute("aria-label", label("Activity", "활동 막대"));
+    drawSide();
   }
   document.body.prepend(rail);
   document.body.classList.add("studio-rail-on");
   new MutationObserver(syncRail).observe(document.body, {attributes:true, attributeFilter:["class"]});
   el("language")?.addEventListener("click", () => setTimeout(syncRail));
   syncRail();
+  applySide(false);
   function error(err) { (drawer.open ? drawerError : notice).textContent = err.message || String(err); }
   function labels() {
     triggerLabel.textContent=label("Projects","프로젝트");
