@@ -13,6 +13,7 @@ from unittest import mock
 
 from memdex import mcp
 from memdex.project import resolve
+from memdex import store as store_mod
 from memdex.store import Store
 from memdex.tools import Session
 
@@ -130,7 +131,7 @@ class SessionMetadataTests(unittest.TestCase):
         con.close()
         migrated = Store(db)
         try:
-            self.assertEqual(migrated.schema_version, 17)
+            self.assertEqual(migrated.schema_version, store_mod.SCHEMA_VERSION)
             row = migrated.get_route(self.project, "route:" + "a" * 32)
             self.assertIsNone(row["conversation_id"])
             self.assertEqual(row["label"], "old task")
