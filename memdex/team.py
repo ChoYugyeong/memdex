@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS team_task_roles (
     project TEXT NOT NULL, task INTEGER NOT NULL, role TEXT NOT NULL, PRIMARY KEY(project, task));
 CREATE TABLE IF NOT EXISTS team_role_guides (
     project TEXT NOT NULL, role TEXT NOT NULL, note INTEGER NOT NULL, PRIMARY KEY(project, role));
+CREATE TABLE IF NOT EXISTS team_role_lessons (
+    project TEXT NOT NULL, role TEXT NOT NULL, note INTEGER NOT NULL, promoted INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL, PRIMARY KEY(project, role, note));
 """
 
 
@@ -174,6 +177,53 @@ def task_seat(db, project: str, task_id: int, owner: str):
     return seat
 
 
+def bound_role(db, project: str, task_id: int):
+    """The seat name a task was assigned through, or None; unlike task_seat it survives owner changes."""
+    try:
+        row = db.execute("SELECT role FROM team_task_roles WHERE project=? AND task=?",
+                         (project, int(task_id))).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
+
+
+def add_lesson(db, project: str, role: str, note_id: int) -> None:
+    """Link a verification-time lesson note to a seat; `promote` previews it for the human later."""
+    role = _role(role)
+    with db:
+        db.executescript(_SCHEMA)
+        db.execute("INSERT OR IGNORE INTO team_role_lessons(project, role, note, promoted, created) "
+                   "VALUES(?,?,?,0,?)", (project, role, note_id, time.time()))
+
+
+def lessons(db, project: str, role: str) -> list:
+    """Unpromoted lesson notes for a seat, oldest first: {note, title, body, author, archived}."""
+    try:
+        rows = db.execute(
+            "SELECT l.note, n.title, n.body, n.author, n.archived, n.superseded_by "
+            "FROM team_role_lessons l JOIN notes n ON n.id=l.note AND n.project=l.project "
+            "WHERE l.project=? AND l.role=? AND l.promoted=0 ORDER BY l.note", (project, _role(role))).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [dict(note=r[0], title=r[1] or "", body=r[2] or "", author=r[3] or "")
+            for r in rows if not r[4] and not r[5]]  # an archived or superseded lesson is withdrawn
+
+
+def mark_promoted(db, project: str, role: str, note_ids) -> None:
+    with db:
+        db.executemany("UPDATE team_role_lessons SET promoted=1 WHERE project=? AND role=? AND note=?",
+                       [(project, _role(role), int(n)) for n in note_ids])
+
+
+def set_guide(db, project: str, role: str, note_id: int) -> None:
+    """Repoint a seat's guide (after a promote superseded the old note); the seat itself is untouched."""
+    role = _role(role)
+    with db:
+        db.executescript(_SCHEMA)
+        db.execute("DELETE FROM team_role_guides WHERE project=? AND role=?", (project, role))
+        db.execute("INSERT INTO team_role_guides VALUES(?,?,?)", (project, role, note_id))
+
+
 def _seat(seat) -> str:
     return f"{seat['role']}={seat['agent']}" + (f" ({seat['model']})" if seat["model"] else "")
 
@@ -207,4 +257,7 @@ def render(db, project: str) -> str:
         if guide:
             lines.append(f"{'':<12} guide: note #{guide['id']} {guide['title'][:70]}"
                          + (" (archived: point it at a current note)" if guide["archived"] else ""))
+        waiting = lessons(db, project, seat["role"]) if seat["scope"] == "project" else []
+        if waiting:
+            lines.append(f"{'':<12} {len(waiting)} lesson(s) await promotion: memdex team promote {seat['role']}")
     return "\n".join(lines)

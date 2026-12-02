@@ -756,7 +756,8 @@ class Session:
 
     def tasks(self, action: str = "list", id: Optional[int] = None, title: str = "",
               criterion: str = "", parent_id: Optional[int] = None, owner: str = "",
-              evidence: str = "", reason: str = "", limit: int = 20, offset: int = 0) -> str:
+              evidence: str = "", reason: str = "", limit: int = 20, offset: int = 0,
+              lesson: str = "") -> str:
         action = (action or "list").strip().lower()
         # owner="role:reviewer" names a seat in the team roster; the task remembers the seat so the
         # dispatcher can start that agent on the seat's model.
@@ -796,6 +797,21 @@ class Session:
         result = self.store.task_action(self.project, self.agent, id, action, detail, owner)
         if action == "assign":
             team.bind_task(self.store.db, self.project.key, id, seat)  # a directly named owner clears the seat
+        if action == "verify" and str(lesson or "").strip():
+            # A lesson learned while checking the work, addressed to the seat the task ran through.
+            # It is an ordinary note plus a link; only a human moves it into the seat's guide
+            # (`memdex team promote ROLE`, terminal-approved like the user profile).
+            text = " ".join(str(lesson).split())[:500]
+            role = team.bound_role(self.store.db, self.project.key, id)
+            if role is None:
+                result += ("\nlesson not recorded: task #%s was not assigned through a team seat "
+                           "(owner=role:NAME); save it with remember instead." % id)
+            else:
+                nid = self.store.add_note(self.project, "note", f"seat {role} lesson: {clip(text, 70)}",
+                                          text, self.agent)
+                team.add_lesson(self.store.db, self.project.key, role, nid)
+                result += (f"\nlesson #{nid} recorded for seat '{role}'; a human reviews and promotes it "
+                           f"with `memdex team promote {role}`.")
         return result + "\n" + render_task_context(self.store.task_rows(self.project), id)
 
     def _outside(self, files: Any) -> str:
@@ -1215,7 +1231,11 @@ class Session:
                   "criterion": {**s, "maxLength": 2000}, "parent_id": {"type": "integer"},
                   "owner": {**s, "maxLength": 120, "description": "agent name, or role:NAME from the team"}, "evidence": {**s, "maxLength": 4000},
                   "reason": {**s, "maxLength": 4000}, "limit": {"type": "integer", "maximum": 30},
-                  "offset": {"type": "integer", "minimum": 0}}, ["action"], self.tasks, advanced=("offset",)),
+                  "offset": {"type": "integer", "minimum": 0},
+                  "lesson": {**s, "maxLength": 500,
+                             "description": "verify: one lesson about the seat this task ran through; "
+                                            "a human promotes it into the seat's guide"}},
+                 ["action"], self.tasks, advanced=("offset", "lesson")),
             Tool("handoff", "End-of-session handoff for the next agent; lists open tasks and releases your claims.",
                  {"done": s, "next": s, "decisions": s, "pitfalls": s, "files": arr}, ["done"], self.handoff),
             Tool("session_routes", "Find a chat's exact route, or register yours (label, task_id). "

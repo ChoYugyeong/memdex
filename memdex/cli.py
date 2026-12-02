@@ -646,6 +646,55 @@ def cmd_team(args) -> int:
                 print(f"removed {args.role}" if removed else f"no '{args.role}' role "
                       + ("in the machine-wide team" if args.everywhere else "set in this project"))
                 return 0 if removed else 1
+            elif args.action == "promote":
+                # Lessons agents left at verification time become seat-guide lines only here, with the
+                # same terminal `yes` as the user profile: the guide is standing instruction text every
+                # future wake of that seat reads, so a human decides what goes in.
+                if args.everywhere:
+                    raise ValueError("promote works on a project seat; lessons and guides are per-project")
+                if not args.role:
+                    raise ValueError("usage: memdex team promote ROLE")
+                role = args.role.strip().lower()
+                seat = team_mod.roster(store.db, key).get(role)
+                if seat is None or seat["scope"] != "project":
+                    raise ValueError(f"no '{role}' seat set in this project (memdex team set {role} AGENT)")
+                waiting = team_mod.lessons(store.db, key, role)
+                if not waiting:
+                    print(f"no lessons await promotion for seat '{role}'.")
+                    return 0
+                guide = seat["guide"] if seat["guide"] and not seat["guide"]["archived"] else None
+                target = (f"guide note #{guide['id']} ({guide['title'][:60]})" if guide
+                          else f"a new guide note for seat '{role}'")
+                print(f"{len(waiting)} lesson(s) would be appended to {target}:")
+                lesson_lines = ["- " + " ".join((l["body"] or l["title"]).split())
+                                + f" (from {l['author']}, note #{l['note']})" for l in waiting]
+                print("\n".join(lesson_lines))
+                answer = ""
+                if sys.stdin.isatty():
+                    try:
+                        answer = input(f"append these to seat '{role}' standing instructions? Type yes: ")
+                    except (EOFError, OSError):
+                        answer = ""
+                if answer.strip().lower() != "yes":
+                    print("team unchanged: promoting lessons into a seat guide is the user's decision and "
+                          "needs `yes` typed at an interactive terminal. Agents leave lessons with "
+                          "tasks(action=verify, lesson=...).", file=sys.stderr)
+                    return 2
+                project_obj = projects.resolve(args.path)
+                block = (f"## Learned ({time.strftime('%Y-%m-%d')})\n"
+                         + "\n".join("- " + " ".join((l["body"] or l["title"]).split()) for l in waiting))
+                if guide:
+                    old = store.get_note(project_obj, guide["id"])
+                    refs = [f"{r['path']}#{r['symbol']}" if r.get("symbol") else r["path"]
+                            for r in json.loads(old["refs"] or "[]")]
+                    nid = store.add_note(project_obj, old["kind"], old["title"],
+                                         ((old["body"] or "").rstrip() + "\n\n" + block).strip(),
+                                         "user", refs, supersedes=old["id"])
+                else:
+                    nid = store.add_note(project_obj, "note", f"{role} seat guide", block, "user")
+                team_mod.set_guide(store.db, key, role, nid)
+                team_mod.mark_promoted(store.db, key, role, [l["note"] for l in waiting])
+                print(f"promoted {len(waiting)} lesson(s) into guide note #{nid} for seat '{role}'.")
             else:
                 print(team_mod.render(store.db, projects.resolve(args.path).key))
             return 0
@@ -1373,7 +1422,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("action", nargs="?", default="list", choices=["list", "add", "propose", "approve", "remove"])
     sp.add_argument("value", nargs="*", help="add/propose: the line; approve/remove: its id")
     sp = add("team", cmd_team, "roles: which agent, on which model, does what in this project")
-    sp.add_argument("action", nargs="?", default="list", choices=["list", "set", "remove"])
+    sp.add_argument("action", nargs="?", default="list", choices=["list", "set", "remove", "promote"])
     sp.add_argument("role", nargs="?", default="")
     sp.add_argument("member", nargs="?", default="", metavar="AGENT", help="set: the agent's memdex name")
     sp.add_argument("--model", default="", help="set: model id this seat runs on when memdex starts the agent")

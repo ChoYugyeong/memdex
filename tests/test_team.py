@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from memdex import assigned_wake as watch
 from memdex import cli, team
-from memdex.tools import render_brief
+from memdex.tools import Session, render_brief
 from tests import test_assigned_wake as wake_fixture
 
 spawn_worker = wake_fixture.spawn_worker
@@ -256,6 +256,120 @@ class GuideTests(TeamBase):
         self.dispatch()
         self.assertEqual(self.child.call_args.args[-1][0]["role"],
                          {"name": "reviewer", "does": "code review", "guide_note": guide})
+
+
+class LessonTests(TeamBase):
+    """Verification-time lessons wait in the ledger until a human promotes them into the seat guide."""
+
+    def seat_task(self, role="reviewer", agent="gpt"):
+        self.seat(role, agent, does="code review")
+        self.sender.tasks("create", title="unit", criterion="proof", owner=f"role:{role}")
+        task = self.store.db.execute("SELECT max(id) FROM tasks").fetchone()[0]
+        worker = Session(self.store, agent_name=agent)
+        worker._project = self.project
+        worker.tasks("start", id=task)
+        worker.tasks("report", id=task, evidence="tests pass")
+        return task
+
+    def test_a_lesson_at_verification_is_linked_to_the_seat(self):
+        task = self.seat_task()
+        out = self.sender.tasks("verify", id=task, evidence="checked",
+                                lesson="Always run the suite before approving.")
+        self.assertIn("lesson #", out)
+        self.assertIn("memdex team promote reviewer", out)
+        waiting = team.lessons(self.store.db, self.project.key, "reviewer")
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(waiting[0]["body"], "Always run the suite before approving.")
+
+    def test_without_a_seat_the_lesson_is_declined_with_an_alternative(self):
+        self.sender.tasks("create", title="unit", criterion="proof", owner="gpt")
+        task = self.store.db.execute("SELECT max(id) FROM tasks").fetchone()[0]
+        worker = Session(self.store, agent_name="gpt")
+        worker._project = self.project
+        worker.tasks("start", id=task)
+        worker.tasks("report", id=task, evidence="done")
+        out = self.sender.tasks("verify", id=task, evidence="checked", lesson="something")
+        self.assertIn("lesson not recorded", out)
+        self.assertEqual(team.lessons(self.store.db, self.project.key, "reviewer"), [])
+
+    def test_an_archived_or_superseded_lesson_is_withdrawn(self):
+        task = self.seat_task()
+        self.sender.tasks("verify", id=task, evidence="checked", lesson="First thought.")
+        nid = team.lessons(self.store.db, self.project.key, "reviewer")[0]["note"]
+        self.store.archive_note(self.project, nid)
+        self.assertEqual(team.lessons(self.store.db, self.project.key, "reviewer"), [])
+
+
+class PromoteCliTests(TeamBase):
+    def run_cli(self, *argv, tty=False, typed="yes"):
+        from unittest import mock
+        out, err = StringIO(), StringIO()
+        answer = mock.Mock(side_effect=EOFError) if typed is None else mock.Mock(return_value=typed)
+        with redirect_stdout(out), redirect_stderr(err), mock.patch("sys.stdin") as stdin, \
+                mock.patch("builtins.input", answer):
+            stdin.isatty.return_value = tty
+            code = cli.main(["--db", watch.MEMDEX_DB, "team", *argv, "--path", self.project.root])
+        return code, out.getvalue(), err.getvalue()
+
+    def lesson(self, text, role="reviewer", agent="gpt"):
+        self.seat(role, agent)
+        self.sender.tasks("create", title="unit", criterion="proof", owner=f"role:{role}")
+        task = self.store.db.execute("SELECT max(id) FROM tasks").fetchone()[0]
+        worker = Session(self.store, agent_name=agent)
+        worker._project = self.project
+        worker.tasks("start", id=task)
+        worker.tasks("report", id=task, evidence="done")
+        self.sender.tasks("verify", id=task, evidence="checked", lesson=text)
+
+    def test_an_agent_shell_sees_the_preview_but_cannot_apply(self):
+        self.lesson("Run the suite first.")
+        code, out, err = self.run_cli("promote", "reviewer")
+        self.assertEqual(code, 2)
+        self.assertIn("would be appended to a new guide note", out)
+        self.assertIn("Run the suite first.", out)
+        self.assertIn("needs `yes` typed at an interactive terminal", err)
+        self.assertEqual(len(team.lessons(self.store.db, self.project.key, "reviewer")), 1)
+        self.assertEqual(self.run_cli("promote", "reviewer", tty=True, typed="y")[0], 2)
+        self.assertEqual(self.run_cli("promote", "reviewer", tty=True, typed=None)[0], 2)
+
+    def test_yes_at_a_terminal_appends_to_the_guide_and_marks_lessons_promoted(self):
+        guide = self.store.add_note(self.project, "note", "reviewer seat guide", "Be strict.", "user")
+        self.lesson("Run the suite first.")
+        team.set_guide(self.store.db, self.project.key, "reviewer", guide)
+        code, out, _ = self.run_cli("promote", "reviewer", tty=True)
+        self.assertEqual(code, 0)
+        self.assertIn("promoted 1 lesson(s)", out)
+        seats = team.roster(self.store.db, self.project.key)
+        new_guide = seats["reviewer"]["guide"]["id"]
+        self.assertNotEqual(new_guide, guide)
+        body = self.store.get_note(self.project, new_guide)["body"]
+        self.assertIn("Be strict.", body)
+        self.assertIn("## Learned", body)
+        self.assertIn("- Run the suite first.", body)
+        self.assertEqual(team.lessons(self.store.db, self.project.key, "reviewer"), [])
+        # The superseded old note still leads readers to the new one.
+        self.assertEqual(self.store.get_note(self.project, guide)["superseded_by"], new_guide)
+        code, out, _ = self.run_cli("promote", "reviewer", tty=True)
+        self.assertIn("no lessons await promotion", out)
+
+    def test_without_a_guide_note_promote_creates_one(self):
+        self.lesson("Check the changelog.")
+        code, out, _ = self.run_cli("promote", "reviewer", tty=True)
+        self.assertEqual(code, 0)
+        seat = team.roster(self.store.db, self.project.key)["reviewer"]
+        body = self.store.get_note(self.project, seat["guide"]["id"])["body"]
+        self.assertIn("- Check the changelog.", body)
+
+    def test_promote_needs_a_project_seat(self):
+        self.assertEqual(self.run_cli("promote", "ghost")[0], 1)
+        code, _, err = self.run_cli("promote", "x", "--global")
+        self.assertEqual(code, 1)
+        self.assertIn("per-project", err)
+
+    def test_the_roster_listing_counts_waiting_lessons(self):
+        self.lesson("Run the suite first.")
+        _, out, _ = self.run_cli()
+        self.assertIn("1 lesson(s) await promotion: memdex team promote reviewer", out)
 
 
 class CliTests(TeamBase):
