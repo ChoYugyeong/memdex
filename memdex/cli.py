@@ -228,6 +228,18 @@ def cmd_digest(args) -> int:
     return 0
 
 
+def cmd_lint(args) -> int:
+    """Mechanical note checks (dangling refs, unused notes, contradictions). Reports; changes nothing."""
+    from . import lint
+    s = _session(args)
+    found = lint.run(s.store, s.project, days=args.days, limit=args.limit)
+    if args.json:
+        print(json.dumps(found, ensure_ascii=False, indent=2, default=str))
+    else:
+        print(lint.render(found))
+    return 0 if not (found["dangling"] or found["unused"] or found["contradictions"]) else 1
+
+
 def cmd_contradictions(args) -> int:
     """Notes that assert opposite things, for the next session to settle before it edits on either."""
     from . import digest
@@ -1398,6 +1410,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp = add("contradictions", cmd_contradictions,
              "notes that assert opposite things, for the next session to settle")
     sp.add_argument("--limit", type=int, default=8, help="how many pairs to show")
+    sp.add_argument("--json", action="store_true", help="machine-readable output")
+    sp = add("lint", cmd_lint, "notes citing deleted files, never-read notes, contradiction candidates")
+    sp.add_argument("--days", type=int, default=90, help="a note unused for this long is flagged (default 90)")
+    sp.add_argument("--limit", type=int, default=8, help="how many contradiction pairs to show")
     sp.add_argument("--json", action="store_true", help="machine-readable output")
     sp = add("whoami", cmd_whoami, "who you are, where you are, what is waiting (no index pass)")
     sp = add("session", cmd_sessions, "which sessions are alive on this project (a brief is the heartbeat)")
