@@ -5,6 +5,8 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Added
 - **A user profile shared by every agent.** `memdex profile add|propose|approve|remove` keeps a few lines
   about the user that open every brief in every project, with where work happened in the last week. Agents
