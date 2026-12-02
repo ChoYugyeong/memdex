@@ -263,6 +263,8 @@ def dispatch_pending(qwen_entry=None, *, qwen_ollama=False):
                     seat = team.task_seat(db, project, task_id, agent)
                     if seat:  # assigned through a team role: its model and what the seat is for
                         mail["role"] = {"name": seat["role"], "does": seat["does"]}
+                        if seat["guide"] and not seat["guide"]["archived"]:
+                            mail["role"]["guide_note"] = seat["guide"]["id"]  # read with note(id)
                         mail["model"] = seat["model"]
                     mails.append(mail)
             if agent == QWEN_AGENT:

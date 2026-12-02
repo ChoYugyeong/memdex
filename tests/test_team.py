@@ -187,6 +187,77 @@ class WakeModelTests(TeamBase):
         self.assertEqual(asked["model"], "qwen3:14b")
 
 
+class GuideTests(TeamBase):
+    """A seat's standing instructions are a note the roster points at."""
+
+    def note(self, title="How the reviewer decides", **kw):
+        return self.store.add_note(self.project, "decision", title, "Pass only with a test that fails first.",
+                                   "teammate", **kw)
+
+    def test_the_guide_reaches_the_seats_agent_in_the_brief_and_only_that_agent(self):
+        guide = self.note()
+        seat = team.set_role(self.store.db, self.project.key, "reviewer", "gpt", does="code review", guide=guide)
+        self.assertEqual(seat["guide"], guide)
+        mine = render_brief(self.store, self.project, "gpt@fixture")
+        self.assertIn(f"your role: reviewer (code review) · read your role's guide first: note({guide})", mine)
+        self.assertNotIn("guide", render_brief(self.store, self.project, "claude@fixture"))
+        self.assertIn(f"guide: note #{guide} How the reviewer decides", team.render(self.store.db, self.project.key))
+
+    def test_a_superseded_guide_leads_to_its_successor(self):
+        old = self.note("Reviewer rules v1")
+        self.seat("reviewer", "gpt")
+        team.set_role(self.store.db, self.project.key, "reviewer", "gpt", guide=old)
+        new = self.note("Reviewer rules v2", supersedes=old)
+        self.assertEqual(team.roster(self.store.db, self.project.key)["reviewer"]["guide"]["id"], new)
+        self.assertIn(f"note({new})", render_brief(self.store, self.project, "gpt@fixture"))
+
+    def test_a_guide_must_be_a_current_note_of_this_project(self):
+        with self.assertRaisesRegex(ValueError, "no note #999"):
+            team.set_role(self.store.db, self.project.key, "reviewer", "gpt", guide=999)
+        guide = self.note()
+        with self.assertRaisesRegex(ValueError, "not with --global"):
+            team.set_role(self.store.db, team.GLOBAL, "reviewer", "gpt", guide=guide)
+        other = self.new_project("elsewhere")
+        with self.assertRaisesRegex(ValueError, f"no note #{guide}"):
+            team.set_role(self.store.db, other.key, "reviewer", "gpt", guide=guide)
+        self.assertEqual(team.roster(self.store.db, other.key), {})
+
+    def test_an_archived_guide_is_not_sent_and_the_roster_says_so(self):
+        guide = self.note()
+        team.set_role(self.store.db, self.project.key, "reviewer", "gpt", guide=guide)
+        self.store.db.execute("UPDATE notes SET archived=1 WHERE id=?", (guide,))
+        self.store.db.commit()
+        self.assertNotIn("guide", render_brief(self.store, self.project, "gpt@fixture"))
+        self.assertIn("archived: point it at a current note", team.render(self.store.db, self.project.key))
+        with self.assertRaisesRegex(ValueError, "is archived"):
+            team.set_role(self.store.db, self.project.key, "pm", "claude", guide=guide)
+
+    def test_setting_a_seat_again_without_a_guide_and_removing_it_clear_the_link(self):
+        guide = self.note()
+        team.set_role(self.store.db, self.project.key, "reviewer", "gpt", guide=guide)
+        self.seat("reviewer", "gpt")
+        self.assertIsNone(team.roster(self.store.db, self.project.key)["reviewer"]["guide"])
+        team.set_role(self.store.db, self.project.key, "reviewer", "gpt", guide=guide)
+        team.remove_role(self.store.db, self.project.key, "reviewer")
+        self.seat("reviewer", "gpt")
+        self.assertIsNone(team.roster(self.store.db, self.project.key)["reviewer"]["guide"])
+
+    def test_a_roster_written_before_guides_existed_still_reads(self):
+        self.seat("reviewer", "gpt")
+        self.store.db.execute("DROP TABLE team_role_guides")
+        self.store.db.commit()
+        self.assertIsNone(team.roster(self.store.db, self.project.key)["reviewer"]["guide"])
+        self.assertTrue(team.remove_role(self.store.db, self.project.key, "reviewer"))
+
+    def test_a_woken_agent_is_told_which_note_guides_its_seat(self):
+        guide = self.note()
+        team.set_role(self.store.db, self.project.key, "reviewer", "gpt", "gpt-6.2-astra", "code review", guide)
+        self.by_role("reviewer", "gpt")
+        self.dispatch()
+        self.assertEqual(self.child.call_args.args[-1][0]["role"],
+                         {"name": "reviewer", "does": "code review", "guide_note": guide})
+
+
 class CliTests(TeamBase):
     def run_cli(self, *argv):
         out, err = StringIO(), StringIO()
@@ -206,6 +277,13 @@ class CliTests(TeamBase):
         self.assertRegex(out, r"pm\s+claude\s+opus-5\.5\s+\[machine\] started by memdex")
         self.assertRegex(out, r"reviewer\s+deepseek\s+deepseek-v4\.1-flash\s+\[project\] started by its own app.* — code review")
         self.assertEqual(self.run_cli("set", "pm", "claude", "--model", "bad model")[0], 1)
+        guide = self.store.add_note(self.project, "note", "Reviewer rules", "body", "teammate")
+        code, out, _ = self.run_cli("set", "reviewer", "deepseek", "--guide", str(guide))
+        self.assertIn(f"reviewer = deepseek, guide note #{guide}", out)
+        self.assertIn(f"guide: note #{guide} Reviewer rules", self.run_cli()[1])
+        code, _, err = self.run_cli("set", "reviewer", "deepseek", "--guide", "999")
+        self.assertEqual(code, 1)
+        self.assertIn("no note #999", err)
         self.assertEqual(self.run_cli("remove", "reviewer")[0], 0)
         self.assertEqual(self.run_cli("remove", "reviewer")[0], 1)
 

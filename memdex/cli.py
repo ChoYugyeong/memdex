@@ -631,9 +631,10 @@ def cmd_team(args) -> int:
         try:
             if args.action == "set":
                 if not args.role or not args.member:
-                    raise ValueError("usage: memdex team set ROLE AGENT [--model ID] [--does TEXT] [--global]")
-                seat = team_mod.set_role(store.db, key, args.role, args.member, args.model, args.does)
+                    raise ValueError("usage: memdex team set ROLE AGENT [--model ID] [--does TEXT] [--guide NOTE] [--global]")
+                seat = team_mod.set_role(store.db, key, args.role, args.member, args.model, args.does, args.guide)
                 print(f"{seat['role']} = {seat['agent']}" + (f" on {seat['model']}" if seat["model"] else "")
+                      + (f", guide note #{seat['guide']}" if seat["guide"] is not None else "")
                       + (" (every project)" if args.everywhere else ""))
                 if seat["model"] and seat["agent"] not in team_mod.LAUNCHED:
                     print(f"note: memdex does not start {seat['agent']} itself, so the model is recorded for "
@@ -1377,6 +1378,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("member", nargs="?", default="", metavar="AGENT", help="set: the agent's memdex name")
     sp.add_argument("--model", default="", help="set: model id this seat runs on when memdex starts the agent")
     sp.add_argument("--does", default="", help="set: one line on what the seat is responsible for")
+    sp.add_argument("--guide", type=int, default=None, metavar="NOTE",
+                    help="set: id of a note in this project holding the seat's standing instructions")
     sp.add_argument("--global", dest="everywhere", action="store_true",
                     help="the machine-wide team; a project's own role of the same name replaces it")
     sp = add("handoff", cmd_handoff, "end-of-session handoff for the next session or agent")
