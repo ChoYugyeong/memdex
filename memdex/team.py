@@ -36,6 +36,27 @@ CREATE TABLE IF NOT EXISTS team_role_lessons (
     created REAL NOT NULL, PRIMARY KEY(project, role, note));
 """
 
+# Columns added after 0.6.0. CREATE IF NOT EXISTS does not alter an existing table, so writers top
+# these up; readers tolerate their absence the same way they tolerate a missing table.
+_LATE_COLUMNS = {"team_roles": (("readonly", "INTEGER NOT NULL DEFAULT 0"),)}
+
+
+def _ensure_schema(db) -> None:
+    db.executescript(_SCHEMA)
+    for table, columns in _LATE_COLUMNS.items():
+        for name, decl in columns:
+            try:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError:
+                pass  # already there
+
+
+def _has_readonly(db) -> bool:
+    try:
+        return any(row[1] == "readonly" for row in db.execute("PRAGMA table_info(team_roles)"))
+    except sqlite3.OperationalError:
+        return False
+
 
 def family(agent: str) -> str:
     return (agent or "").lower().partition("@")[0].partition("/")[0]
@@ -48,7 +69,8 @@ def _role(value) -> str:
     return role
 
 
-def set_role(db, project: str, role: str, agent: str, model: str = "", does: str = "", guide=None) -> dict:
+def set_role(db, project: str, role: str, agent: str, model: str = "", does: str = "",
+             guide=None, readonly: bool = False) -> dict:
     role, agent = _role(role), family(agent.strip() if isinstance(agent, str) else "")
     model = (model or "").strip()
     does = " ".join((does or "").split())[:160]
@@ -67,14 +89,16 @@ def set_role(db, project: str, role: str, agent: str, model: str = "", does: str
         if found[0]:
             raise ValueError(f"note #{guide} is archived; point the guide at a current note")
     with db:
-        db.executescript(_SCHEMA)
+        _ensure_schema(db)
         db.execute("DELETE FROM team_role_guides WHERE project=? AND role=?", (project, role))
         if guide is not None:
             db.execute("INSERT INTO team_role_guides VALUES(?,?,?)", (project, role, guide))
-        db.execute("INSERT INTO team_roles VALUES(?,?,?,?,?,?) ON CONFLICT(project, role) DO UPDATE SET "
-                   "agent=excluded.agent, model=excluded.model, does=excluded.does, updated=excluded.updated",
-                   (project, role, agent, model, does, time.time()))
-    return dict(role=role, agent=agent, model=model, does=does, guide=guide)
+        db.execute("INSERT INTO team_roles(project, role, agent, model, does, updated, readonly) "
+                   "VALUES(?,?,?,?,?,?,?) ON CONFLICT(project, role) DO UPDATE SET "
+                   "agent=excluded.agent, model=excluded.model, does=excluded.does, "
+                   "updated=excluded.updated, readonly=excluded.readonly",
+                   (project, role, agent, model, does, time.time(), int(bool(readonly))))
+    return dict(role=role, agent=agent, model=model, does=does, guide=guide, readonly=bool(readonly))
 
 
 def remove_role(db, project: str, role: str) -> bool:
@@ -94,14 +118,15 @@ def remove_role(db, project: str, role: str) -> bool:
 
 def roster(db, project: str) -> dict:
     """role -> {role, agent, model, does, scope, guide}; the project's entry wins over the machine-wide one."""
+    ro = ", readonly" if _has_readonly(db) else ", 0"
     try:
-        rows = db.execute("SELECT project, role, agent, model, does FROM team_roles WHERE project IN (?, ?) "
+        rows = db.execute(f"SELECT project, role, agent, model, does{ro} FROM team_roles WHERE project IN (?, ?) "
                           "ORDER BY project=? , role", (project, GLOBAL, project)).fetchall()
     except sqlite3.OperationalError:
         return {}
     seats = {}
-    for scope, role, agent, model, does in rows:  # machine-wide rows first, then the project's own
-        seats[role] = dict(role=role, agent=agent, model=model, does=does,
+    for scope, role, agent, model, does, readonly in rows:  # machine-wide rows first, then the project's own
+        seats[role] = dict(role=role, agent=agent, model=model, does=does, readonly=bool(readonly),
                            scope="machine" if scope == GLOBAL else "project", guide=None)
     for role, note in _guides(db, project).items():
         if role in seats and seats[role]["scope"] == "project":
@@ -191,7 +216,7 @@ def add_lesson(db, project: str, role: str, note_id: int) -> None:
     """Link a verification-time lesson note to a seat; `promote` previews it for the human later."""
     role = _role(role)
     with db:
-        db.executescript(_SCHEMA)
+        _ensure_schema(db)
         db.execute("INSERT OR IGNORE INTO team_role_lessons(project, role, note, promoted, created) "
                    "VALUES(?,?,?,0,?)", (project, role, note_id, time.time()))
 
@@ -219,13 +244,14 @@ def set_guide(db, project: str, role: str, note_id: int) -> None:
     """Repoint a seat's guide (after a promote superseded the old note); the seat itself is untouched."""
     role = _role(role)
     with db:
-        db.executescript(_SCHEMA)
+        _ensure_schema(db)
         db.execute("DELETE FROM team_role_guides WHERE project=? AND role=?", (project, role))
         db.execute("INSERT INTO team_role_guides VALUES(?,?,?)", (project, role, note_id))
 
 
 def _seat(seat) -> str:
-    return f"{seat['role']}={seat['agent']}" + (f" ({seat['model']})" if seat["model"] else "")
+    return (f"{seat['role']}={seat['agent']}" + (f" ({seat['model']})" if seat["model"] else "")
+            + (" [read-only]" if seat.get("readonly") else ""))
 
 
 def brief_line(db, project: str, agent: str) -> str:
@@ -252,7 +278,8 @@ def render(db, project: str) -> str:
         launch = LAUNCHED.get(seat["agent"])
         how = (f"started by memdex: {launch}" if launch else "started by its own app; the model is a note")
         lines.append(f"{seat['role']:<12} {seat['agent']:<12} {seat['model'] or '(agent default)':<28} "
-                     f"[{seat['scope']}] {how}" + (f" — {seat['does']}" if seat["does"] else ""))
+                     f"[{seat['scope']}]" + (" [read-only]" if seat.get("readonly") else "") + f" {how}"
+                     + (f" — {seat['does']}" if seat["does"] else ""))
         guide = seat["guide"]
         if guide:
             lines.append(f"{'':<12} guide: note #{guide['id']} {guide['title'][:70]}"

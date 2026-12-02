@@ -38,7 +38,7 @@ def child_env(agent, project):
     return env
 
 
-def _spawn(bin_path, args, agent, project, messages, model=""):
+def _spawn(bin_path, args, agent, project, messages, model="", readonly=False):
     # The prompt travels through stdin; no task or mailbox content is parsed by cmd.exe.
     env = child_env(agent, project)
     if agent == "claude" and len(messages) == 1:
@@ -48,6 +48,10 @@ def _spawn(bin_path, args, agent, project, messages, model=""):
         name = f"{slug}-task-{task_id}-claude-{chat_id[-8:]}"
         args = [*args, "--session-id", chat_id, "--name", name]
         env.update(MEMDEX_LAUNCH_CHAT_ID=chat_id, MEMDEX_LAUNCH_TASK_ID=str(task_id))
+    if readonly:
+        # The seat said read-only: enforce it with the CLI's real permission system, not prose.
+        args = ([*args, "--permission-mode", "plan"] if agent == "claude"
+                else [*args[:-1], "--sandbox", "read-only", args[-1]])
     if model:
         # The seat's model, vetted by team.MODEL: Claude Code takes --model, Codex -m before its stdin dash.
         args = [*args, "--model", model] if agent == "claude" else [*args[:-1], "-m", model, args[-1]]
@@ -266,6 +270,8 @@ def dispatch_pending(qwen_entry=None, *, qwen_ollama=False):
                         if seat["guide"] and not seat["guide"]["archived"]:
                             mail["role"]["guide_note"] = seat["guide"]["id"]  # read with note(id)
                         mail["model"] = seat["model"]
+                        if seat.get("readonly"):
+                            mail["readonly"] = True
                     mails.append(mail)
             if agent == QWEN_AGENT:
                 for mail in mails:
@@ -275,14 +281,18 @@ def dispatch_pending(qwen_entry=None, *, qwen_ollama=False):
                     print(json.dumps({"wake": QWEN_AGENT, "project": project, "task": mail["task_id"],
                                       "status": status, "reply": reply}), flush=True)
                 continue
-            # One chat per model: tasks held through seats on different models cannot share a process.
-            for model, group in groupby(sorted(mails, key=lambda m: m.get("model", "")),
-                                        key=lambda m: m.get("model", "")):
-                batch = [{k: v for k, v in m.items() if k != "model"} for m in group]
+            # One chat per (model, permissions): tasks held through seats on different models — or with
+            # different write permissions — cannot share a process.
+            for (model, readonly), group in groupby(
+                    sorted(mails, key=lambda m: (m.get("model", ""), bool(m.get("readonly")))),
+                    key=lambda m: (m.get("model", ""), bool(m.get("readonly")))):
+                batch = [{k: v for k, v in m.items() if k not in ("model", "readonly")} for m in group]
                 # An ambiguous start failure remains reserved; retries must not create another chat.
-                _spawn(binary, args, agent, cwd, batch, **({"model": model} if model else {}))
-                print(json.dumps({"wake": agent, "project": project, **({"model": model} if model else {})}),
-                      flush=True)
+                _spawn(binary, args, agent, cwd, batch, **({"model": model} if model else {}),
+                       **({"readonly": True} if readonly else {}))
+                print(json.dumps({"wake": agent, "project": project,
+                                  **({"model": model} if model else {}),
+                                  **({"readonly": True} if readonly else {})}), flush=True)
 
 
 

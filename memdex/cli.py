@@ -631,10 +631,13 @@ def cmd_team(args) -> int:
         try:
             if args.action == "set":
                 if not args.role or not args.member:
-                    raise ValueError("usage: memdex team set ROLE AGENT [--model ID] [--does TEXT] [--guide NOTE] [--global]")
-                seat = team_mod.set_role(store.db, key, args.role, args.member, args.model, args.does, args.guide)
+                    raise ValueError("usage: memdex team set ROLE AGENT [--model ID] [--does TEXT] [--guide NOTE] "
+                                     "[--readonly] [--global]")
+                seat = team_mod.set_role(store.db, key, args.role, args.member, args.model, args.does,
+                                         args.guide, readonly=args.readonly)
                 print(f"{seat['role']} = {seat['agent']}" + (f" on {seat['model']}" if seat["model"] else "")
                       + (f", guide note #{seat['guide']}" if seat["guide"] is not None else "")
+                      + (" [read-only: woken sessions get plan/read-only CLI permissions]" if seat["readonly"] else "")
                       + (" (every project)" if args.everywhere else ""))
                 if seat["model"] and seat["agent"] not in team_mod.LAUNCHED:
                     print(f"note: memdex does not start {seat['agent']} itself, so the model is recorded for "
@@ -1427,6 +1430,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("member", nargs="?", default="", metavar="AGENT", help="set: the agent's memdex name")
     sp.add_argument("--model", default="", help="set: model id this seat runs on when memdex starts the agent")
     sp.add_argument("--does", default="", help="set: one line on what the seat is responsible for")
+    sp.add_argument("--readonly", action="store_true",
+                    help="set: when memdex wakes this seat, start the CLI with read-only permissions "
+                         "(claude --permission-mode plan, codex --sandbox read-only)")
     sp.add_argument("--guide", type=int, default=None, metavar="NOTE",
                     help="set: id of a note in this project holding the seat's standing instructions")
     sp.add_argument("--global", dest="everywhere", action="store_true",

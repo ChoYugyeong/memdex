@@ -258,6 +258,61 @@ class GuideTests(TeamBase):
                          {"name": "reviewer", "does": "code review", "guide_note": guide})
 
 
+class ReadonlySeatTests(TeamBase):
+    """A --readonly seat is enforced with the CLI's real permission flags, not prose."""
+
+    def test_a_readonly_seat_launches_claude_in_plan_mode(self):
+        self.seat("reviewer", "claude", "opus-5.5", readonly=True)
+        self.by_role("reviewer", "claude")
+        events = self.dispatch()
+        self.assertEqual(self.child.call_args.kwargs, {"model": "opus-5.5", "readonly": True})
+        self.assertEqual(events, [{"wake": "claude", "project": self.project.key,
+                                   "model": "opus-5.5", "readonly": True}])
+        self.assertNotIn("readonly", self.child.call_args.args[-1][0])  # launcher metadata, not mail
+
+    def test_readonly_and_writable_seats_do_not_share_a_chat(self):
+        self.seat("reviewer", "gpt", readonly=True)
+        self.seat("coder", "gpt")
+        locked, free = self.by_role("reviewer", "gpt"), self.by_role("coder", "gpt")
+        self.dispatch()
+        seen = {call.kwargs.get("readonly", False): [m["task_id"] for m in call.args[-1]]
+                for call in self.child.call_args_list}
+        self.assertEqual(seen, {True: [locked], False: [free]})
+
+    def test_the_permission_flags_reach_each_cli(self):
+        mail = [{"task_id": 7, "message_id": 1, "sender": "teammate", "sender_route": None, "message": "m"}]
+        for binary, args, agent, flag in (
+                ("mock-claude.exe", ["-p"], "claude", ["--permission-mode", "plan"]),
+                ("mock-codex.cmd", ["exec", "--skip-git-repo-check", "-"], "gpt", ["--sandbox", "read-only"])):
+            with patch.object(subprocess, "Popen") as popen:
+                spawn_worker(binary, args, agent, self.project.root, mail, readonly=True)
+            command = popen.call_args.args[0]
+            where = command.index(flag[0])
+            self.assertEqual(command[where:where + 2], flag, agent)
+            if agent == "gpt":
+                self.assertEqual(command[-1], "-")  # the stdin dash stays last
+        with patch.object(subprocess, "Popen") as popen:
+            spawn_worker("mock-claude.exe", ["-p"], "claude", self.project.root, mail)
+        self.assertNotIn("--permission-mode", popen.call_args.args[0])
+
+    def test_a_pre_readonly_roster_still_reads_and_upgrades_in_place(self):
+        with self.store.db:
+            self.store.db.execute("CREATE TABLE team_roles (project TEXT NOT NULL, role TEXT NOT NULL, "
+                                  "agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', "
+                                  "does TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, "
+                                  "PRIMARY KEY(project, role))")
+            self.store.db.execute("INSERT INTO team_roles VALUES(?,?,?,?,?,?)",
+                                  (self.project.key, "pm", "claude", "", "", 1.0))
+        seats = team.roster(self.store.db, self.project.key)
+        self.assertFalse(seats["pm"]["readonly"])
+        self.seat("reviewer", "gpt", readonly=True)  # set_role adds the column
+        seats = team.roster(self.store.db, self.project.key)
+        self.assertEqual((seats["pm"]["readonly"], seats["reviewer"]["readonly"]), (False, True))
+
+    def seat(self, role, agent, model="", does="", project=None, **kw):
+        return team.set_role(self.store.db, project or self.project.key, role, agent, model, does, **kw)
+
+
 class LessonTests(TeamBase):
     """Verification-time lessons wait in the ledger until a human promotes them into the seat guide."""
 
