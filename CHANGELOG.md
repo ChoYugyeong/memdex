@@ -6,6 +6,7 @@ All notable changes to memdex are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Studio dark theme in neutral greys.** The dark theme drops the teal surfaces and amber accent for near-black greys with one blue accent, in line with common dark editors and agent apps. The logo mark keeps its amber. The light theme and the web board are unchanged.
 - **The board and Studio show the team.** The explorer gains a Team section: each role with its agent, model
   and the number of open tasks still held through that seat. Selecting a seat filters the messages to those
   tasks and shows what the role does, the title of its guide note and whether memdex starts the agent itself.
