@@ -258,6 +258,11 @@ memdex team                                                   # the roster, and 
   model for `qwen-code`. The model is read at launch, so changing a seat applies to tasks already assigned.
   Tasks on different models get one chat each.
 
+- **A seat can carry instructions.** `--does` is one line. For more — what a reviewer must check before it
+  passes work — write a note and link it: `memdex team set reviewer gpt --guide 12`. The holder's brief adds
+  `[guide: note(12)]` and the agent reads it with `note(12)`; like any note it is flagged when the files it
+  cites change. A guide belongs to one project, so `--global` roles cannot have one.
+
 memdex starts only Claude Code, Codex (`gpt`) and local Qwen itself. For any other agent the model is a
 note the team can read; that agent's own app decides what it runs. A launched chat is still told to report
 on the assigned work only, exactly as without roles. A project's role replaces the machine-wide one of the
