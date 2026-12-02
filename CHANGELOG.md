@@ -66,6 +66,9 @@ All notable changes to memdex are listed here. The format follows
 - `LocalChats.refresh()` now tolerates unreadable IDE session directories (`OSError` / `PermissionError`)
   instead of failing project group enumeration.
 
+### Changed
+- `collaborate` is listed by default, which makes eleven core tools and about 1,400 tokens of instructions and schemas per request (was ten and about 1,300). The test budget moves from 5,600 to 5,800 characters.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

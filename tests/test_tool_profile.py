@@ -112,9 +112,10 @@ class ToolsListTests(Base):
 
     def test_per_request_cost_stays_within_budget(self):
         # ~4 chars a token. Raising this budget should be a decision, not drift.
+        # 5600 -> 5800 on 2026-12-03 (user's decision): collaborate became the 11th core tool on top of 0.7.0's text.
         s, _ = self.session("")
         cost = len(instructions(s.listed)) + len(json.dumps(self.listed(""), separators=(",", ":")))
-        self.assertLess(cost, 5600, f"core instructions + schemas are {cost} chars (~{cost // 4} tokens)")
+        self.assertLess(cost, 5800, f"core instructions + schemas are {cost} chars (~{cost // 4} tokens)")
 
 
 class ConnectToolsTests(unittest.TestCase):

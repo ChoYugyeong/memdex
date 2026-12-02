@@ -56,8 +56,8 @@ memdex brief                  # what the last session left for you — run it no
   *reported* from *self-checked* from *checked by another agent*.
 - **Agents coordinate.** `claim` what you're editing (or lock it), `post` to other agents, read your `inbox`.
   All worktrees of a repository share one store.
-- **Light on the context window.** By default the server lists ten coordination tools; its instructions
-  and schemas cost about 1,300 tokens per request (0.4.2 sent about 3,500). File summaries, symbol lookup,
+- **Light on the context window.** By default the server lists eleven coordination tools; its instructions
+  and schemas cost about 1,400 tokens per request (0.4.2 sent about 3,500). File summaries, symbol lookup,
   skills and AI review are opt-in with `MEMDEX_TOOLS`.
 - **Notes know when they rot.** Decisions and pitfalls cite the files they're based on; when those files
   change, the note is flagged. File summaries are keyed to the content's sha256, so they stay valid exactly
@@ -98,7 +98,7 @@ just wrote and speaks MCP to it (`server/discover`, then `tools/list`), so a wro
 or a database it cannot open is caught now instead of in the agent:
 
 ```text
-+ serve-check      memdex answered: 10 tools, protocol 2026-07-28
++ serve-check      memdex answered: 11 tools, protocol 2026-07-28
 ```
 
 **By hand**, or for a client memdex does not know about:
@@ -427,7 +427,7 @@ Opt-in with `MEMDEX_TOOLS`:
 Responses are short plain text — every byte is a token.
 
 **What each request carries.** Most clients keep the server's instructions and every listed tool schema in
-every request, so by default memdex lists only the core ten with their everyday parameters: about 1,300
+every request, so by default memdex lists only the core eleven with their everyday parameters: about 1,400
 tokens in all, where 0.4.2 sent about 3,500. Unlisted tools stay callable and every command stays in the
 CLI. `memdex doctor` prints the current count and cost.
 
@@ -826,7 +826,7 @@ cold start.
 Claude Code `pre-edit` hook refuses the edit and the git pre-commit hook refuses the commit. memdex still
 does not replace git: an editor that never asks memdex can write anyway.
 
-**How much context does it cost?** About 1,300 tokens of instructions and tool schemas per request with the
+**How much context does it cost?** About 1,400 tokens of instructions and tool schemas per request with the
 default tool list (see [Tools](#tools)), plus `project_brief` once per session, hard-capped at 4,000 chars
 (`memdex brief --max-chars 0` shows everything).
 
@@ -842,7 +842,7 @@ it starts the server the way an agent would and speaks MCP to it, so "installed 
 as a ✗ instead of a mystery:
 
 ```text
-✓ serve-check     memdex answered: 10 tools, protocol 2026-07-28
+✓ serve-check     memdex answered: 11 tools, protocol 2026-07-28
 ```
 
 **Can I see or edit the memory?** `memdex export` writes every note as a Markdown file. The database is plain
