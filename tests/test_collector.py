@@ -25,7 +25,7 @@ class CollectorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(os.path.realpath(self.tmp.name))  # CI temp is a symlink or a short name
         self.project = resolve(str(self.root))
         self.db = str(self.root / "memory.db")
         self.chats = LocalChats(self.root/"codex", self.root/"claude", self.db,

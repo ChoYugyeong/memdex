@@ -874,7 +874,8 @@ def create_project(
     for rel, content in _template_files(clean, template).items():
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8", newline="\n")
+        with open(dest, "w", encoding="utf-8", newline="\n") as fh:  # write_text(newline=) is 3.10+
+            fh.write(content)
 
     git_ok = False
     if init_git:

@@ -17,7 +17,7 @@ class StudioConnections(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name) / "checkout"
+        self.folder = Path(os.path.realpath(tmp.name)) / "checkout"  # CI temp is a symlink or a short name
         self.folder.mkdir()
         self.project = resolve(self.folder)
         self.db = Path(tmp.name) / "messages.db"

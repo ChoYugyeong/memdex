@@ -104,6 +104,7 @@ class AntigravityAndGeminiTests(unittest.TestCase):
 
     def test_autohandoff_reads_antigravity_and_codex_transcripts(self):
         with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)  # CI temp is a symlink or a short name
             root = Path(tmp) / "repo"
             root.mkdir()
             project = resolve(root)
