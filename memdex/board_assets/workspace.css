@@ -207,7 +207,7 @@ body.qa-open .mobile-nav {display:none}
 /* Task state: a shape and a colour per state, and the report -> check steps on the task card. */
 .task-state {flex:none;min-width:20px;text-align:center;font:700 12px/1 var(--mono);color:var(--muted)}
 .task-state[data-status="in_progress"] {color:var(--amber)}
-.task-state[data-status="blocked"] {color:var(--state-bad,#ff8f7a)}
+.task-state[data-status="blocked"] {color:var(--error-fg,#ff8f7a)}
 .task-state[data-status="reported"] {color:var(--amber)}
 .task-state[data-status="self_verified"],.task-state[data-status="verified"] {color:var(--green)}
 .task-card {display:grid;gap:8px;white-space:normal;max-height:42vh;overflow:auto}
@@ -229,3 +229,4 @@ body.qa-open .mobile-nav {display:none}
 #project-status {display:flex;flex-wrap:wrap;gap:2px 14px;min-width:0}
 .bar-fact {white-space:nowrap}.bar-fact[data-zero="true"] {color:var(--muted)}
 .bar-fact[data-zero="false"] {font-weight:600}
+@media (max-width:640px) {.bar-fact[data-zero="true"] {display:none}}

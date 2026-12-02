@@ -68,6 +68,33 @@ class BoardTests(unittest.TestCase):
         seats = {seat["role"]: seat for seat in board_web.page_data(self.db, self.project, 20)["team"]}
         self.assertEqual(seats["reviewer"]["tasks"], [])
 
+    def test_the_explorer_carries_report_and_check_evidence_the_task_history_and_live_claims(self):
+        page = board_web.page_data(self.db, self.project, 20)
+        self.assertEqual((page["events"], page["claims"]), ([], 0))  # no database yet
+        store = self.store()
+        lead = Session(store, agent_name="lead")
+        lead._project = self.project
+        lead.tasks("create", title="unit", criterion="proof", owner="gpt")
+        task = store.db.execute("SELECT id FROM tasks").fetchone()[0]
+        store.task_action(self.project, "gpt", task, "start")
+        store.task_action(self.project, "lead", task, "assign", owner="claude")
+        store.task_action(self.project, "claude", task, "report", "x" * 900)
+        store.task_action(self.project, "gpt", task, "verify", "reran the suite")
+        store.db.execute("INSERT INTO claims(project,agent,path,intent,created_at,expires_at) VALUES(?,?,?,?,?,?)",
+                         (self.project.key, "gpt", "a.py", "", 1, 4102444800))
+        store.db.execute("INSERT INTO claims(project,agent,path,intent,created_at,expires_at) VALUES(?,?,?,?,?,?)",
+                         (self.project.key, "gpt", "old.py", "", 1, 2))
+        store.db.commit()
+        page = board_web.page_data(self.db, self.project, 20)
+        row = page["tasks"][0]
+        self.assertEqual((row["status"], row["reporter"], row["verifier"], row["verification_evidence"]),
+                         ("verified", "claude", "gpt", "reran the suite"))
+        self.assertEqual(len(row["report_evidence"]), 600)  # long evidence is cut for the page
+        self.assertEqual([(e["actor"], e["action"]) for e in reversed(page["events"])][-4:],
+                         [("gpt", "start"), ("lead", "assign"), ("claude", "report"), ("gpt", "verify")])
+        self.assertIn("assigned to claude", [e["detail"] for e in page["events"]])
+        self.assertEqual(page["claims"], 1)  # the expired claim does not count
+
     def test_uninitialized_board_does_not_create_database(self):
         code, out, err = self.command()
         self.assertEqual((code, err), (0, ""))

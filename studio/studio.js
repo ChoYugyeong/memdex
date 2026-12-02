@@ -1939,6 +1939,49 @@
       return b;
     }));
   }
+  // Activity rail: one place on the left for the screens that used to sit in the app bar, the Tools menu and shortcuts.
+  const rail = node("nav", "studio-rail");
+  const railIcons = {
+    chat:"M4 5h16v11H9l-5 4z", review:"M5 4h14v16H5zM8.5 12l2.5 2.5 4.5-5", explorer:"M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z",
+    goto:"M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 20 20", memory:"M6 4h12v16l-6-4-6 4z",
+    skills:"M12 3l2.6 5.6L20 9.5l-4 4 1 6-5-2.8L7 19.5l1-6-4-4 5.4-.9z", terminal:"M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4",
+    settings:"M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"
+  };
+  const railItems = [
+    {id:"chat", en:"Chats", ko:"대화", run:() => el("view-messages").click()},
+    {id:"review", en:"Review studio", ko:"QA 리뷰", run:() => el("view-qa").click()},
+    {id:"explorer", en:"Tasks, team and sessions (Ctrl+B)", ko:"작업·팀·세션 (Ctrl+B)", run:() => { ensureConversationsView(); toggleSidebar(); }},
+    {id:"goto", en:"Go to… (Ctrl+P)", ko:"이동… (Ctrl+P)", run:() => { closeOtherModals(palette); openPalette(null, true); }},
+    {id:"memory", en:"Project memory", ko:"프로젝트 기억", run:() => document.dispatchEvent(new Event("studio-open-memory"))},
+    {id:"skills", en:"Skills (Ctrl+Shift+S)", ko:"스킬 (Ctrl+Shift+S)", run:toggleSkills},
+    {id:"terminal", en:"Terminal (Ctrl+`)", ko:"터미널 (Ctrl+`)", run:toggleTerminal},
+    {id:"settings", en:"Settings (Ctrl+,)", ko:"설정 (Ctrl+,)", run:() => openSettingsModal("projects"), last:true}
+  ];
+  const railButtons = new Map();
+  for (const item of railItems) {
+    const b = node("button", "rail-btn" + (item.last ? " rail-last" : "")); b.type = "button"; b.dataset.rail = item.id;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", railIcons[item.id]); svg.append(path); b.append(svg);
+    b.onclick = () => { item.run(); syncRail(); };
+    railButtons.set(item.id, b); rail.append(b);
+  }
+  function syncRail() {
+    const review = document.body.classList.contains("qa-open");
+    railButtons.get("chat").setAttribute("aria-current", String(!review));
+    railButtons.get("review").setAttribute("aria-current", String(review));
+    for (const item of railItems) {
+      const text = label(item.en, item.ko), b = railButtons.get(item.id);
+      b.title = text; b.setAttribute("aria-label", text);
+    }
+    rail.setAttribute("aria-label", label("Activity", "활동 막대"));
+  }
+  document.body.prepend(rail);
+  document.body.classList.add("studio-rail-on");
+  new MutationObserver(syncRail).observe(document.body, {attributes:true, attributeFilter:["class"]});
+  el("language")?.addEventListener("click", () => setTimeout(syncRail));
+  syncRail();
   function error(err) { (drawer.open ? drawerError : notice).textContent = err.message || String(err); }
   function labels() {
     triggerLabel.textContent=label("Projects","프로젝트");
