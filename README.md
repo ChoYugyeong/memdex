@@ -805,6 +805,7 @@ memdex is deliberately small, and it is not the only tool in this space. Pick by
 | Vector search over a codebase | [claude-context](https://github.com/zilliztech/claude-context) | memdex searches notes and summaries; code search stays keyword + symbols, optionally local embeddings. |
 | A memory layer inside your own LLM app | [mem0](https://github.com/mem0ai/mem0) | memdex is for coding agents on one machine, not an app SDK. |
 | A Markdown knowledge base you also read yourself | [Basic Memory](https://github.com/basicmachines-co/basic-memory) | memdex keeps notes out of the repo and ties them to file hashes. |
+| A conductor that launches agent CLIs itself and runs them as supervisor and workers (tmux) | [cli-agent-orchestrator](https://github.com/awslabs/cli-agent-orchestrator) | memdex launches nothing beyond waking assigned work: agents run in their own apps and share the ledger. Windows-native, zero dependencies. The two combine: CAO workers that add the memdex MCP read the same ledger. |
 
 **Where memdex fits:** agents from different vendors (Claude Code, Codex, Cursor, DeepSeek…) sharing one
 checkout on one machine, where the thing that goes wrong is not recall but coordination: who is editing

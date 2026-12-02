@@ -732,6 +732,7 @@ memdex는 일부러 작게 만들었고, 이 분야에 memdex만 있는 것도 �
 | 코드베이스 벡터 검색 | [claude-context](https://github.com/zilliztech/claude-context) | memdex는 노트와 요약을 검색합니다. 코드는 키워드+심볼로, 원하면 로컬 임베딩으로 찾습니다. |
 | 내 LLM 앱 안에 넣는 기억 계층 | [mem0](https://github.com/mem0ai/mem0) | memdex는 한 컴퓨터의 코딩 에이전트용이지 앱 SDK가 아닙니다. |
 | 사람도 같이 읽는 마크다운 지식 베이스 | [Basic Memory](https://github.com/basicmachines-co/basic-memory) | memdex는 노트를 저장소 밖에 두고 파일 해시에 묶습니다. |
+| 에이전트 CLI를 직접 띄워 감독·일꾼으로 부리는 지휘자(tmux) | [cli-agent-orchestrator](https://github.com/awslabs/cli-agent-orchestrator) | memdex는 배정 작업 깨우기 말고는 아무것도 띄우지 않습니다. 에이전트는 각자 앱에서 돌며 장부를 같이 씁니다. Windows 네이티브, 의존성 0. 둘은 같이 쓸 수 있습니다. CAO 일꾼에 memdex MCP를 붙이면 같은 장부를 봅니다. |
 
 **memdex가 맞는 자리:** 회사가 다른 에이전트들(Claude Code, Codex, Cursor, DeepSeek…)이 한 컴퓨터에서
 체크아웃 하나를 같이 쓰는 경우입니다. 이때 문제는 기억력이 아니라 조율입니다. 누가 무엇을 고치는 중인지,

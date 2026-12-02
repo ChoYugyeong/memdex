@@ -14,6 +14,29 @@ All notable changes to memdex are listed here. The format follows
 - **A guide note per team seat.** `memdex team set ROLE AGENT --guide NOTE` points a seat at a note holding
   its standing instructions. Only that seat's agent is told to read it (`note(ID)` in its brief, the id with
   a task it is woken for). The seat follows a note that supersedes the guide and reports an archived one.
+- **Lessons promoted into a seat's guide, by the user.** A verifier can pass `lesson="..."` to
+  `tasks(action=verify)`; the lesson is saved as an ordinary note linked to the seat the task ran through.
+  `memdex team promote ROLE` previews the lines and appends them to the seat's guide note only after `yes`
+  is typed at an interactive terminal — agent shells see the preview and are refused, like the user profile.
+- **Read-only seats enforced by real CLI permissions.** `memdex team set ROLE AGENT --readonly` makes the
+  assigned-work dispatcher start that seat's chat with `claude --permission-mode plan` or
+  `codex --sandbox read-only` instead of relying on prompt text. Read-only and writable seats never share
+  a chat; the roster column is added in place and an older roster reads as writable.
+- **An optional reply deadline on `post`.** `post(reply_within=MINUTES)` (CLI `--reply-within`) records when
+  a reply is expected (`messages.reply_by`, schema v18). Once the deadline passes with no `reply_to` answer,
+  the sender's brief and the board show whether the recipient has read the request or read it and stayed
+  silent. Nothing is resent; memdex stops at making silence visible.
+- **Results come back through memdex.** The dispatcher's prompt and the brief's assigned-task line name the
+  report channels (`post(reply_to=…)` or `tasks(action=report)`), and a woken Claude Code chat is started
+  with `--disallowedTools SendMessage` so its answer cannot vanish into another session's transcript.
+- **`memdex lint`.** Mechanical, report-only note checks: notes citing files deleted from disk, notes older
+  than `--days` that were never used, confirmed or pinned, and contradiction candidates. No LLM, no new
+  dependency, exit code 1 on findings, `--json` for machines. Fixing stays a human or agent decision.
+
+### Changed
+- "How it compares" (README EN/KO) now places memdex next to AWS's cli-agent-orchestrator: CAO launches and
+  conducts agent CLIs in tmux; memdex is the ledger agents share, launching nothing beyond assigned-work
+  wakes. CAO workers that add the memdex MCP read the same ledger.
 
 ## [0.6.0] - 2026-11-28
 
