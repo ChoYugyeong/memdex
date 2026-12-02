@@ -263,6 +263,27 @@ note the team can read; that agent's own app decides what it runs. A launched ch
 on the assigned work only, exactly as without roles. A project's role replaces the machine-wide one of the
 same name, and a model id may not contain spaces or shell characters.
 
+### A profile every agent reads
+
+Each agent keeps its own memory of you, so a preference told to one is unknown to the next. The profile is
+a few lines that reach every agent in every project:
+
+```bash
+memdex profile add "Replies in Korean, casual tone"       # you, at a terminal (asks you to type yes)
+memdex profile propose "Runs tests before reporting done"  # an agent; or remember(kind="profile", title=...)
+memdex profile                                             # what is in effect, what waits for you
+memdex profile approve 3
+```
+
+- **In effect:** approved lines open every brief under `about the user`, with where work happened in the
+  last week (`their recent work elsewhere: shop (3h ago)`). The block is capped at about 700 characters and
+  20 lines, and costs nothing until you approve a first line.
+- **Agents propose, you decide.** A proposal is one line in the brief saying something waits; its text is
+  not shown to other agents. `add`, `approve` and `remove` need `yes` typed at an interactive terminal,
+  which an agent's shell cannot do. That stops an agent doing it by habit; it is not a security boundary.
+- **No model reads your conversations.** Nothing is extracted automatically; a line exists because someone
+  wrote it. The brief says the lines are preferences and that your current request still decides.
+
 ## Handoffs that write themselves
 
 A handoff only helps if it exists, and agents skip it: the context runs out, the window closes, the task

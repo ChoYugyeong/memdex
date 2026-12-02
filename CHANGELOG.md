@@ -5,6 +5,13 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A user profile shared by every agent.** `memdex profile add|propose|approve|remove` keeps a few lines
+  about the user that open every brief in every project, with where work happened in the last week. Agents
+  propose a line (`remember(kind="profile")` or `memdex profile propose`); only the user, typing `yes` at an
+  interactive terminal, puts one in effect. Proposed text is not shown to other agents. Nothing is extracted
+  by a model, the block is capped (20 lines, about 700 characters) and costs nothing until a line is approved.
+
 ## [0.6.0] - 2026-11-28
 
 ### Added

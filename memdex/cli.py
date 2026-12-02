@@ -576,6 +576,53 @@ def cmd_task(args) -> int:
         return 1
 
 
+def cmd_profile(args) -> int:
+    """The user's own lines for every agent. Changing what is in effect needs a person at a terminal."""
+    from . import profile as profile_mod
+    value = " ".join(args.value).strip()
+    with closing(Store(args.db)) as store:
+        try:
+            if args.action == "list":
+                print(profile_mod.render(store.db))
+                return 0
+            if args.action == "propose":
+                agent = (args.agent or os.environ.get("MEMDEX_AGENT") or "agent").lower()
+                line = profile_mod.add(store.db, value, agent)
+                print(f"already in the profile (#{line['id']})" if line["status"] == "approved" else
+                      f"proposed #{line['id']}; it takes effect when the user runs `memdex profile approve {line['id']}`")
+                return 0
+            # What every agent is told about the user is the user's decision: it takes a typed answer at a
+            # terminal. Some agent shells look like a terminal but cannot answer a prompt, so both are checked.
+            # This guards against an agent doing it by habit; it is not a security boundary.
+            answer = ""
+            if sys.stdin.isatty():
+                try:
+                    answer = input(f"{args.action} this for every agent in every project? Type yes: ")
+                except (EOFError, OSError):
+                    answer = ""
+            if answer.strip().lower() != "yes":
+                print(f"profile unchanged: `{args.action}` is the user's decision and needs `yes` typed at an "
+                      "interactive terminal. Agents use `memdex profile propose \"...\"`.", file=sys.stderr)
+                return 2
+            if args.action == "add":
+                line = profile_mod.add(store.db, value, "user", approved=True)
+                print(f"profile #{line['id']}: {line['text']}" + (" (already there)" if line.get("duplicate") else ""))
+                return 0
+            if not value.lstrip("#").isdigit():
+                raise ValueError(f"usage: memdex profile {args.action} ID")
+            line_id = int(value.lstrip("#"))
+            if args.action == "approve":
+                line = profile_mod.approve(store.db, line_id)
+                print(f"approved #{line_id}: {line['text']}")
+                return 0
+            removed = profile_mod.remove(store.db, line_id)
+            print(f"removed #{line_id}" if removed else f"no profile line #{line_id}")
+            return 0 if removed else 1
+        except ValueError as exc:
+            print(f"profile unchanged: {exc}", file=sys.stderr)
+            return 1
+
+
 def cmd_team(args) -> int:
     """The roster is the human's: it decides which agent, on which model, a task assigned by role wakes."""
     from . import team as team_mod
@@ -1321,6 +1368,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--description", "-d", default="", help="share: what the skill does, when to use it")
     sp.add_argument("--invoke", default="", help="share: how another agent runs it")
     sp.add_argument("--limit", type=int, default=8, help="find: how many matches")
+    sp = add("profile", cmd_profile, "lines about you that every agent reads in every project")
+    sp.add_argument("action", nargs="?", default="list", choices=["list", "add", "propose", "approve", "remove"])
+    sp.add_argument("value", nargs="*", help="add/propose: the line; approve/remove: its id")
     sp = add("team", cmd_team, "roles: which agent, on which model, does what in this project")
     sp.add_argument("action", nargs="?", default="list", choices=["list", "set", "remove"])
     sp.add_argument("role", nargs="?", default="")
