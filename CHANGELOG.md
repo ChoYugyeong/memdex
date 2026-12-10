@@ -5,6 +5,17 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Studio's chat list shows about twice as many chats.** A row is one title line with a short date on the
+  right and one line of who answered and how the answer starts, under day headings (Today, Yesterday, Last
+  7 days, Last 30 days, Older). The bars above the content are lower when a mouse is in use and keep their
+  44px targets on touch screens, the bar buttons lost their boxes, and the reading column is 780px wide.
+  Watchdog alerts no longer sit among the chats: they have their own **Alerts** filter, shown only when
+  there are any, and an alert a person answered stays with the chats.
+- **Studio's explorer lists a week of AI sessions**, each with what it is working on instead of an id; earlier
+  ones open from one row. The explorer is wider so task titles can be read, rows in the details panel end in
+  an ellipsis instead of running off the edge, and a project memory shows three lines until it is opened.
+
 ### Fixed
 - **A stopped Ollama no longer slows every call.** With `MEMDEX_EMBED` set and the server not running, each
   brief and search waited out its own failed connection: about 3.7 s for a brief that takes 0.6 s, measured

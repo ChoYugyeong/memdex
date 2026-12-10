@@ -1184,7 +1184,8 @@
   }
   window.studioEmptyText = () => activeChatFolder === "unread" ? label("No unread chats.", "읽지 않은 대화가 없어요.") : "";
   window.studioChatFilter = rootId => {
-    if (activeChatFolder === "all") return true;
+    if (activeChatFolder === "all") return !window.studioChatAlert?.(rootId);
+    if (activeChatFolder === "alerts") return Boolean(window.studioChatAlert?.(rootId));
     const cf = loadChatFolders(), id = String(rootId);
     if (activeChatFolder === "unread") return Boolean(window.studioChatUnread?.(id));
     if (activeChatFolder === "starred") return cf.starred.includes(id);
@@ -1197,6 +1198,13 @@
     const f = fid && cf.folders.find(x => x.id === fid);
     if (f) out.push("📁 " + f.name);
     return out;
+  };
+  let chatAlertCount = 0;
+  window.studioChatAlertCount = count => {
+    if (count === chatAlertCount) return;
+    chatAlertCount = count;
+    if (!count && activeChatFolder === "alerts") activeChatFolder = "all";
+    renderChatFolderBar();
   };
   function renderChatFolderBar() {
     const cf = loadChatFolders();
@@ -1256,6 +1264,7 @@
       if (!rid) return;
       ev.preventDefault(); openSettingsModal("chats", { assignChatRoot: rid });
     };
+    if (chatAlertCount) pills.push(makePill("alerts", label("Alerts", "알림"), chatAlertCount));
     pills.push(addBtn);
     chatFolderBar.replaceChildren(...pills);
   }
@@ -1676,7 +1685,7 @@
       if(!latest)throw Error(label("Conversation unavailable","대화를 열 수 없어요."));
       ensureConversationsView();
       if(studioModelTab)document.dispatchEvent(new CustomEvent("studio-switch-source",{detail:"memdex"}));
-      if(!window.studioChatFilter(hit.root)){activeChatFolder="all";renderChatFolderBar();}
+      if(!window.studioChatFilter(hit.root)){activeChatFolder=window.studioChatAlert?.(hit.root)?"alerts":"all";renderChatFolderBar();}
       el("search").value="";scope={type:"all"};studioNewChat=false;
       history.set(latest.id,{...latest,body:latest.body.slice(0,240)});
       choose(latest.id);pane("reader");render();

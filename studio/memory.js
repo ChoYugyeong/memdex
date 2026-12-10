@@ -62,9 +62,12 @@
       const article=node("article","memory-note"), h=node("h3","",note.title.replace(/ · [0-9a-f]{16}$/,""));
       const meta=node("p","memory-help",(note.collected?tr("Auto summary · unverified","자동 요약 · 미검증"):note.kind)+" · "+new Date(note.created_at*1000).toLocaleDateString());
       const visible=note.collected?note.body.split("\n\nSource:")[0]:note.body;
-      const body=node("p","memory-body",visible), copy=node("button","qa-button",tr("Copy memory","기억 복사"));
+      const body=node("p","memory-body",visible), more=node("button","memory-more",tr("Show all","전체 보기")), copy=node("button","qa-button",tr("Copy memory","기억 복사"));
       copy.type="button";copy.onclick=()=>window.studioIDE?.copy(note.title+"\n\n"+note.body);
       const buttons=node("div","memory-actions"), insert=node("button","qa-button",tr("Add to message","대화에 넣기"));
+      more.type="button";more.setAttribute("aria-expanded","false");more.hidden=visible.length<280&&visible.split("\n").length<5;
+      body.classList.toggle("clamped",!more.hidden);
+      more.onclick=()=>{const open=body.classList.toggle("clamped");more.setAttribute("aria-expanded",String(!open));more.textContent=open?tr("Show all","전체 보기"):tr("Show less","접기");};
       insert.type="button";insert.disabled=!live;
       insert.onclick=()=>{
         const composer=document.querySelector("#compose-body");
@@ -77,7 +80,7 @@
       buttons.append(insert,copy);
       if(note.source){const source=node("button","qa-button",tr("Open source chat","원본 대화 열기"));source.type="button";source.onclick=()=>{dialog.close();document.dispatchEvent(new CustomEvent("studio-open-local-chat",{detail:note.source}));};buttons.append(source);}
       if(note.collected)h.textContent=h.textContent.replace(/^\[auto\]\s*/i,"");
-      article.append(h,meta,body,buttons);return article;
+      article.append(h,meta,body,more,buttons);return article;
     }));
     if(!state.notes.length)list.append(node("p","memory-empty",search.value?tr("No matching memories. Try another keyword.","일치하는 기억이 없어요. 다른 검색어를 입력하세요."):tr("No saved memory yet. Choose a local model and collect your first history.","아직 저장된 기억이 없어요. 로컬 모델을 선택하고 첫 기록을 수집하세요.")));
   }

@@ -15,6 +15,9 @@ const words = {
   search:["Search message previews","메시지 미리보기 검색"], offline:["Snapshot","스냅샷"], emptyTasks:["No tasks yet.","등록된 작업이 없어요."],
   emptySessions:["No sessions yet.","등록된 세션이 없어요."], emptyMessages:["No messages recorded in Memdex yet.","Memdex로 주고받은 메시지가 아직 없어요."],
   noMatch:["No matching messages on the loaded pages.","불러온 메시지 중 일치하는 항목이 없어요."],
+  dayToday:["Today","오늘"], dayYesterday:["Yesterday","어제"], dayWeek:["Last 7 days","지난 7일"],
+  dayMonth:["Last 30 days","지난 30일"], dayOlder:["Older","이전"],
+  olderSessions:["Earlier sessions","이전 세션"], hideOlderSessions:["Hide earlier sessions","이전 세션 접기"],
   select:["Select a message to read its conversation.","메시지를 선택하면 원문과 답장을 볼 수 있어요."],
   everyone:["Everyone","전체"], reply:["Reply to","답장 대상"], task:["Task","작업"], context:["Context at send time","발신 당시 작업 기록"],
   owner:["Owner","담당"], blocker:["Blocked by","차단 사유"], criterion:["Acceptance","완료 기준"],
@@ -234,6 +237,23 @@ function date(stamp, full=false) {
   }
   return dateFormats.get(key).format(when);
 }
+// A list row has room for one short stamp: the time today, the day this year, the date before that.
+function listDate(stamp) {
+  if (stamp == null) return "";
+  const when = new Date(stamp * 1000), now = new Date();
+  if (!Number.isFinite(when.getTime())) return "";
+  if (when.toDateString() === now.toDateString()) return date(stamp);
+  const sameYear = when.getFullYear() === now.getFullYear();
+  const key = (korean ? "ko-KR" : "en") + (sameYear ? "-listday" : "-listyear");
+  if (!dateFormats.has(key)) dateFormats.set(key, new Intl.DateTimeFormat(korean ? "ko-KR" : "en",
+    sameYear ? {month:"short", day:"numeric"} : {year:"2-digit", month:"numeric", day:"numeric"}));
+  return dateFormats.get(key).format(when);
+}
+function daySection(stamp) {
+  const start = new Date(); start.setHours(0,0,0,0);
+  const days = Math.ceil((start.getTime() - stamp * 1000) / 86400000);
+  return days <= 0 ? "dayToday" : days === 1 ? "dayYesterday" : days <= 7 ? "dayWeek" : days <= 30 ? "dayMonth" : "dayOlder";
+}
 function textUI() {
   document.documentElement.lang = korean ? "ko" : "en";
   document.querySelectorAll("[data-text]").forEach(item => {
@@ -265,6 +285,7 @@ function statusBar() {
     return fact;
   }));
 }
+let olderSessionsOpen = false;
 function explorer() {
   statusBar();
   el("all").setAttribute("aria-current", String(scope.type === "all"));
@@ -319,11 +340,15 @@ function explorer() {
     }
     return item;
   }));
-  const chats = aiSessions.map(chat => {
-    const item = button("nav-row", "chat-" + chat.key, scope.type === "chat" && scope.key === chat.key,
-                        () => setScope("chat", chat.key));
+  // Studio lists a week of sessions; the rest wait behind one row. What a session is about says more than its id.
+  const inStudio = Boolean(window.memdexStudio), weekAgo = Date.now()/1000 - 7*86400;
+  const current = chat => scope.type === "chat" && scope.key === chat.key;
+  const recent = inStudio ? aiSessions.filter(chat => Number(chat.seen) >= weekAgo || current(chat)) : aiSessions;
+  const chats = (olderSessionsOpen ? aiSessions : recent).map(chat => {
+    const item = button("nav-row", "chat-" + chat.key, current(chat), () => setScope("chat", chat.key));
     const name = node("span","session-text");
-    const sub = [seatsFor(chat.key).map(seat => seat.role).join("/"), chat.checkout,
+    const sub = inStudio && chat.label ? [seatsFor(chat.key).map(seat => seat.role).join("/"), chat.label] :
+                [seatsFor(chat.key).map(seat => seat.role).join("/"), chat.checkout,
                  chat.task ? "#"+chat.task : chat.key.startsWith("route:") ? chat.key.slice(-8) : ""];
     name.append(node("span","nav-name",agent(chat.key)), node("span","secondary",sub.filter(Boolean).join(" · ")));
     item.title = [identity(chat.key), chat.label, date(chat.seen,true)].filter(Boolean).join(" · ");
@@ -332,6 +357,14 @@ function explorer() {
     item.append(dot, name);
     return item;
   });
+  if (recent.length < aiSessions.length) {
+    const more = node("button","nav-row more-sessions", olderSessionsOpen ? t("hideOlderSessions")
+      : t("olderSessions") + " · " + (aiSessions.length - recent.length));
+    more.type = "button";
+    more.setAttribute("aria-expanded", String(olderSessionsOpen));
+    more.onclick = () => { olderSessionsOpen = !olderSessionsOpen; explorer(); el("sessions").querySelector(".more-sessions")?.focus(); };
+    chats.push(more);
+  }
   el("sessions").replaceChildren(...(chats.length ? chats : [node("p","empty",t("emptySessions"))]));
   presence();
 }
@@ -400,6 +433,16 @@ function feed() {
     const groups = new Map();
     for (const m of messages) if (!groups.has(groupId(m))) groups.set(groupId(m),m);
     messages = [...groups.values()];
+    // Watchdog alerts are machine-made. Studio lists them apart unless a person answered one.
+    const alerts = new Set(), answered = new Set();
+    for (const m of history.values()) {
+      const who = (session(m.from)?.agent || m.from || "").split("@")[0];
+      if (who === "watchdog") alerts.add(groupId(m));
+      else if (who === "studio-user") answered.add(groupId(m));
+    }
+    for (const id of answered) alerts.delete(id);
+    window.studioChatAlert = id => alerts.has(Number(id));
+    window.studioChatAlertCount?.(messages.filter(m => alerts.has(groupId(m))).length);
     if (window.studioChatFilter) messages = messages.filter(m => window.studioChatFilter(groupId(m)));
   }
   // A search can hide the current chat. Only an explicit choice changes its reply destination.
@@ -420,6 +463,9 @@ function feed() {
     const line = node("span","line");
     line.append(node("span","pair",agent(m.from)+" → "+agent(m.to)),node("time","meta",date(m.time)));
     if (isStudio) {
+      line.lastChild.textContent = listDate(m.time);
+      line.lastChild.title = date(m.time, true);
+      item.dataset.day = daySection(m.time);
       line.firstChild.textContent = (data.participants?.[gid] || modelTargets(m.to)).map(modelName).filter(Boolean).join(" · ") || agent(m.from);
       item.append(node("strong","chat-subject",m.subject || m.body),line);
       if(m.collaboration || m.collaborationStep) item.append(node("span","chat-mode-tag",m.collaboration ? (window.studioCollaboration?.modeName(m.collaboration.mode) || m.collaboration.mode) : (window.studioCollaboration?.stageName(m.collaborationStep.stage) || m.collaborationStep.stage)));
@@ -438,6 +484,15 @@ function feed() {
     if (m.reply && !isStudio) item.append(node("span","tag","↳ #"+m.reply));
     return item;
   });
+  if (isStudio) {
+    // Day headings, as mail and chat lists have them; rows stay direct children for the handlers.
+    let day = "";
+    for (const item of [...items]) {
+      if (item.dataset.day === day) continue;
+      day = item.dataset.day;
+      items.splice(items.indexOf(item), 0, node("h3","feed-day",t(day)));
+    }
+  }
   el("messages").replaceChildren(...(items.length ? items : [node("p","empty",!findEarlier && window.studioEmptyText?.() || t(findEarlier ? "loading" : history.size ? "noMatch" : "emptyMessages"))]));
   el("feed-count").textContent = messages.length;
   el("older").hidden = !more; el("older").disabled = paging;
