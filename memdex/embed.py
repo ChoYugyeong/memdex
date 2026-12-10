@@ -21,11 +21,84 @@ import math
 import operator
 import os
 import struct
+import time
 import urllib.request
 from array import array
+from pathlib import Path
 from typing import Optional, Sequence
 
 _disabled_after_error = False
+_retry_at = 0.0
+
+# A server that does not answer is left alone for this long, by every memdex process on the machine.
+# Before this, each CLI call (a brief, a search, a hook) waited out its own failed connection — about three
+# seconds a call with Ollama stopped — and a long-lived MCP server that failed once never tried again.
+# MEMDEX_EMBED_RETRY sets the seconds; 0 retries on every call.
+RETRY_SECONDS = 300.0
+# Where the "not answering" marker lives: beside the database, set by Store. None keeps it in-process.
+state_dir: Optional[str] = None
+_MARKER = "embed-unreachable"
+
+
+def _retry_seconds() -> float:
+    try:
+        return max(0.0, float(os.environ.get("MEMDEX_EMBED_RETRY", RETRY_SECONDS)))
+    except ValueError:
+        return RETRY_SECONDS
+
+
+def _target() -> str:
+    return base_url() + " " + os.environ.get("MEMDEX_EMBED", "").strip()
+
+
+def _marker_path() -> Optional[str]:
+    return os.path.join(state_dir, _MARKER) if state_dir else None
+
+
+def unreachable_for() -> float:
+    """Seconds left before the configured server is tried again; 0 when it may be tried now."""
+    global _disabled_after_error, _retry_at
+    wait = _retry_seconds()
+    if not wait:
+        return 0.0
+    now = time.time()
+    if _disabled_after_error:
+        if now < _retry_at:
+            return _retry_at - now
+        _disabled_after_error = False
+    path = _marker_path()
+    if path:
+        try:
+            marked = os.path.getmtime(path)
+            # Another server or model than the one that failed is a different question: ask it.
+            if now - marked < wait and Path(path).read_text(encoding="utf-8").strip() == _target():
+                _disabled_after_error, _retry_at = True, marked + wait
+                return _retry_at - now
+        except OSError:
+            pass
+    return 0.0
+
+
+def _mark_unreachable() -> None:
+    global _disabled_after_error, _retry_at
+    _disabled_after_error, _retry_at = True, time.time() + _retry_seconds()
+    path = _marker_path()
+    if path and _retry_seconds():
+        try:
+            Path(path).write_text(_target(), encoding="utf-8")
+        except OSError:
+            pass  # the in-process flag still spares this process
+
+
+def _mark_reachable() -> None:
+    global _disabled_after_error
+    _disabled_after_error = False
+    path = _marker_path()
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 # One /api/embed request carries at most this many inputs. Larger batches barely help on a laptop GPU and
 # make a single slow call (model cold start) hold up the caller for longer.
@@ -49,9 +122,13 @@ def base_url() -> str:
     return os.environ.get("MEMDEX_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 
 
-def config() -> Optional[tuple[str, str]]:
+def config(live: bool = False) -> Optional[tuple[str, str]]:
+    """The configured provider and model, or None when embedding is off or the server is being left alone.
+
+    live=True ignores the "not answering" pause: `memdex doctor` asks what is configured and tests it itself.
+    """
     spec = os.environ.get("MEMDEX_EMBED", "").strip()
-    if not spec or _disabled_after_error:
+    if not spec or (not live and unreachable_for()):
         return None
     provider, _, model = spec.partition(":")
     if provider != "ollama" or not model:
@@ -78,10 +155,9 @@ def _unit(vec) -> Optional[list[float]]:
 def embed_many(texts: list[str], timeout: float = 60) -> Optional[list[list[float]]]:
     """Unit vectors for several texts in one request, or None when no model answers.
 
-    One failure turns embedding off for the rest of the process, exactly like `embed`: a dead or missing
-    server must not cost every later call another timeout.
+    A failure pauses embedding for RETRY_SECONDS in every memdex process (see `unreachable_for`): a dead
+    or missing server must not cost every later call another timeout, and is tried again afterwards.
     """
-    global _disabled_after_error
     cfg = config()
     if not cfg or not texts:
         return None
@@ -96,8 +172,9 @@ def embed_many(texts: list[str], timeout: float = 60) -> Optional[list[list[floa
         if len(out) != len(texts) or any(v is None for v in out):
             raise ValueError("embedding count or shape mismatch")
     except Exception:
-        _disabled_after_error = True  # don't stall every call on a dead server
+        _mark_unreachable()  # don't stall every call on a dead server
         return None
+    _mark_reachable()
     return out  # type: ignore[return-value]
 
 
@@ -171,8 +248,9 @@ def score_q8(blob: bytes, query: Sequence[float]) -> float:
 def warm() -> bool:
     """Whether the configured model is already loaded, so an embed call costs ~0.1 s instead of a load.
 
-    Asked of Ollama's /api/ps with a short timeout. A failure here says nothing about the model, so it
-    returns False without turning embedding off.
+    Asked of Ollama's /api/ps with a short timeout. A local Ollama answers this in milliseconds even
+    while it loads a model, so no answer means the server is not there: embedding pauses like after a
+    failed embed call. An answer that merely lacks the model returns False and pauses nothing.
     """
     cfg = config()
     if not cfg:
@@ -180,8 +258,13 @@ def warm() -> bool:
     url = base_url() + "/api/ps"
     try:
         with urllib.request.urlopen(url, timeout=1) as r:
-            models = json.loads(r.read()).get("models") or []
+            body = r.read()
     except Exception:
+        _mark_unreachable()
+        return False
+    try:
+        models = json.loads(body).get("models") or []
+    except (ValueError, AttributeError):
         return False
     want = cfg[1] if ":" in cfg[1] else cfg[1] + ":latest"
     return any(m.get("name") in (cfg[1], want) or m.get("model") in (cfg[1], want) for m in models)

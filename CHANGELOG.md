@@ -5,6 +5,14 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **A stopped Ollama no longer slows every call.** With `MEMDEX_EMBED` set and the server not running, each
+  brief and search waited out its own failed connection: about 3.7 s for a brief that takes 0.6 s, measured
+  on Windows. A failure now pauses embedding for five minutes (`MEMDEX_EMBED_RETRY`) in every memdex process
+  on the database, through a marker file beside it, so the next calls return at once. A long-lived MCP
+  server that failed once used to keep semantic search off until it was restarted; it now asks again after
+  the pause, and a good answer clears the marker. `memdex doctor` still checks live.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added

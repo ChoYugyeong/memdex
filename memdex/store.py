@@ -307,6 +307,7 @@ class Store:
             if os.path.islink(self.path):
                 raise ValueError("refusing to open a symlinked Memdex database path")
             db_dir = os.path.dirname(os.path.abspath(self.path))
+            embed.state_dir = db_dir  # the "model server not answering" pause is shared by every process on this database
             os.makedirs(db_dir, mode=0o700 if use_default_path else 0o755, exist_ok=True)
             if use_default_path and os.name == "posix" and not os.path.islink(db_dir):
                 try:

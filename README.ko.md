@@ -674,6 +674,7 @@ biggest wins (file → outline):
 | `MEMDEX_TOOLS` | core | MCP 서버가 내보낼 도구: 핵심에 그룹 `code`·`skills`·`review`나 도구 이름을 더함, `full`은 고급 인자 추가, `all`은 전부. [도구](#도구) 참고. |
 | `MEMDEX_EMBED` | 꺼짐 | `ollama:<모델>`로 의미 검색을 켭니다. 예: `ollama:bge-m3`(다국어). 노트·요약과 파일마다 짧은 메타데이터 카드(경로·언어·심볼·docstring)를 임베딩합니다. 카드는 `memdex index`가 만들고, 모델이 떠 있으면 브리프가 조금씩 채웁니다. |
 | `MEMDEX_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama 주소. 연결이 안 되면 조용히 키워드 검색으로 돌아갑니다. |
+| `MEMDEX_EMBED_RETRY` | `300` | 모델 서버가 응답하지 않을 때 memdex가 다시 묻기까지 기다리는 초. 이 대기는 같은 DB를 쓰는 모든 memdex 프로세스가 공유합니다(DB 옆의 표식 파일). 그래서 Ollama가 꺼져 있어도 브리프·검색마다 약 3초씩 늦어지지 않고, 5분에 한 번만 연결 실패를 겪습니다. `0`이면 호출마다 묻습니다. `memdex doctor`는 항상 실제로 확인합니다. |
 | `MEMDEX_KENSAKU` | PATH의 `kensaku-cli` | Kensaku CLI 경로, 또는 `off`. |
 
 **절대 읽지 않는 것:** 비밀로 보이는 파일(`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`, `.npmrc` 등), 바이너리, 락 파일,

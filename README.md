@@ -732,6 +732,7 @@ agents save real 2–6 line summaries.
 | `MEMDEX_TOOLS` | core | Tools the MCP server lists: groups `code`, `skills`, `review` or tool names added to the core; `full` adds advanced parameters; `all` lists everything. See [Tools](#tools). |
 | `MEMDEX_EMBED` | off | `ollama:<model>` turns on semantic search, e.g. `ollama:bge-m3` (multilingual): notes, summaries and a short metadata card per file (path, language, symbols, docstring). `memdex index` embeds the cards; the brief tops them up when the model is loaded. |
 | `MEMDEX_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama endpoint. Unreachable → silent fallback to keyword search. |
+| `MEMDEX_EMBED_RETRY` | `300` | Seconds memdex leaves a model server alone after it fails to answer. The pause is shared by every memdex process on the database (a marker file beside it), so a stopped Ollama costs one failed connection every five minutes instead of about three seconds on every brief and search; `0` asks on every call. `memdex doctor` always checks live. |
 | `MEMDEX_KENSAKU` | `kensaku-cli` on PATH | Path to Kensaku's CLI, or `off`. |
 
 **What is never read:** files that look like secrets (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`,

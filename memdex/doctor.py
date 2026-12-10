@@ -206,7 +206,7 @@ def run(path: Optional[str] = None, db_path: Optional[str] = None, offline: bool
     else:
         rep.add(OK, "kensaku", "off (optional: install kensaku-cli for PDF/OCR search)")
 
-    cfg = embed.config()
+    cfg = embed.config(live=True)
     if not cfg:
         rep.add(OK, "ollama", "off (optional: MEMDEX_EMBED=ollama:bge-m3 for semantic search)")
     elif offline:
@@ -214,6 +214,7 @@ def run(path: Optional[str] = None, db_path: Optional[str] = None, offline: bool
     else:
         reachable, detail = _ollama_reachable()
         rep.add(OK if reachable else WARN, "ollama",
-                f"{cfg[1]} · {detail}" + ("" if reachable else " — search falls back to keyword"))
+                f"{cfg[1]} · {detail}" + ("" if reachable else " — search falls back to keyword; memdex "
+                                          f"asks again every {int(embed._retry_seconds())}s, not on every call"))
 
     return rep
