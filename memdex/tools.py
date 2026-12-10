@@ -182,7 +182,16 @@ class Tool:
         return {"name": self.name, "description": self.description, "inputSchema": spec}
 
 
-TASK_FINISHED = {"self_verified", "verified"}
+TASK_FINISHED = {"self_verified", "verified"}  # checked: the work was done and someone looked
+# Closed also covers work dropped as no longer needed. A dropped task is never counted as checked: it
+# leaves the open lists and the "n/m leaf checks" totals without claiming anyone did it.
+TASK_CLOSED = TASK_FINISHED | {"dropped"}
+
+
+def _leaf_checks(leaves) -> tuple[int, int, int]:
+    """(checked, still counted, dropped) for a goal's leaf tasks."""
+    dropped = sum(leaf["status"] == "dropped" for leaf in leaves)
+    return sum(leaf["status"] in TASK_FINISHED for leaf in leaves), len(leaves) - dropped, dropped
 
 
 def _task_text(value: Any, limit: int) -> str:
@@ -206,13 +215,11 @@ def render_task_context(rows, task_id: int, include_criteria: bool = False) -> s
         descendants = children.get(int(node["id"]), [])
         return [node] if not descendants else [leaf for child in descendants for leaf in leaves(child)]
 
-    pending = [leaf for leaf in leaves(task) if leaf["status"] not in TASK_FINISHED]
     owner = f"; owner {_task_text(task['owner'], 120)}" if task["owner"] else ""
     lines = [f"task #{task_id} [{task['status'].replace('_', ' ')}]{owner}: {_task_text(task['title'], 200)}"]
     if children.get(int(task_id)):
-        total = len(leaves(task))
-        checked = total - len(pending)
-        lines[0] += f" ({checked}/{total} leaf tasks checked)"
+        checked, total, dropped = _leaf_checks(leaves(task))
+        lines[0] += f" ({checked}/{total} leaf tasks checked" + (f", {dropped} dropped)" if dropped else ")")
     if task["status"] == "reported":
         lines.append(f"completion report by {_task_text(task['reporter'], 120)} awaits a check: "
                      f"{_task_text(task['report_evidence'], 400)}")
@@ -225,6 +232,9 @@ def render_task_context(rows, task_id: int, include_criteria: bool = False) -> s
                      f"{_task_text(task['verification_evidence'], 400)}")
     if task["status"] == "blocked" and task["blocker"]:
         lines.append("blocker: " + _task_text(task["blocker"], 400))
+    if task["status"] == "dropped":
+        lines.append(f"dropped by {_task_text(task.get('dropper'), 120) or 'unknown'} as no longer needed, not done: "
+                     f"{_task_text(task.get('drop_reason'), 400)}")
     if include_criteria:
         lines.append("acceptance: " + _task_text(task["criterion"], 1000))
         if task["report_evidence"] and task["status"] != "reported":
@@ -270,6 +280,8 @@ def render_task_tree(rows, max_items: int = 30, max_chars: int = 20000, *, compa
             lines.append(f"{pad}  accept: {_task_text(task['criterion'], 160)}")
         if task["blocker"]:
             lines.append(f"{pad}  blocker: {_task_text(task['blocker'], 180)}")
+        if task["status"] == "dropped" and task.get("drop_reason"):
+            lines.append(f"{pad}  dropped: {_task_text(task['drop_reason'], 180)}")
         if not compact and task["report_evidence"]:
             label = "reported evidence" if task["status"] == "reported" else "last report evidence"
             lines.append(f"{pad}  {label}: {_task_text(task['report_evidence'], 180)}")
@@ -314,8 +326,8 @@ def open_goals(rows) -> list[dict[str, Any]]:
     for root in (t for t in tasks if t["parent_id"] is None):
         nodes = subtree(root)
         leaves = [n for n in nodes if not children.get(int(n["id"]))]
-        pending = [leaf for leaf in leaves if leaf["status"] not in TASK_FINISHED]
-        if root["status"] not in TASK_FINISHED or pending:
+        pending = [leaf for leaf in leaves if leaf["status"] not in TASK_CLOSED]
+        if root["status"] not in TASK_CLOSED or pending:
             touched = max(float(n.get("updated_at") or n.get("created_at") or 0) for n in nodes)
             goals.append(dict(root=root, open=pending, leaves=leaves, touched=touched))
     return goals
@@ -356,16 +368,16 @@ def render_task_overview(rows, max_roots: int = 4, max_leaves: int = 8, max_char
     shown_leaves = 0
     active_roots = []
     for root in roots:
-        pending = [leaf for leaf in leaves(root) if leaf["status"] not in TASK_FINISHED]
-        if root["status"] not in TASK_FINISHED or pending:
+        pending = [leaf for leaf in leaves(root) if leaf["status"] not in TASK_CLOSED]
+        if root["status"] not in TASK_CLOSED or pending:
             active_roots.append((root, pending))
     stale = [root for root, _ in active_roots if int(root["id"]) in stale_ids]
     active_roots = [pair for pair in active_roots if int(pair[0]["id"]) not in stale_ids]
     for root, open_leaves in active_roots[:max_roots]:
-        all_leaves = leaves(root)
         shown_roots += 1
-        checked = len(all_leaves) - len(open_leaves)
-        extra = f" — {checked}/{len(all_leaves)} leaf checks" if children.get(int(root["id"])) else ""
+        checked, total, dropped = _leaf_checks(leaves(root))
+        extra = (f" — {checked}/{total} leaf checks" + (f", {dropped} dropped" if dropped else "")
+                 if children.get(int(root["id"])) else "")
         owner = f" · owner={_task_text(root['owner'], 120)}" if root["owner"] else ""
         lines.append(f"#{root['id']} [{root['status']}] {_task_text(root['title'], 200)}{owner}{extra}")
         if root["status"] == "blocked" and root["blocker"]:
@@ -399,7 +411,7 @@ def render_task_overview(rows, max_roots: int = 4, max_leaves: int = 8, max_char
     if stale:
         ids = ", ".join(f"#{root['id']}" for root in stale[:6]) + (f" +{len(stale) - 6}" if len(stale) > 6 else "")
         fold = (f"{len(stale)} open goal(s) untouched for {task_stale_days():g}+ days ({ids}): not listed; "
-                "if one is yours, finish it or block it with the reason — tasks(action=list)")
+                "if one is yours, finish it, or drop it with the reason if it is no longer needed — tasks(action=list)")
         body = f"{body}\n{fold}" if body else fold
     return body
 
@@ -972,7 +984,7 @@ class Session:
                     raise ValueError("task destination is unassigned or bound to another task; "
                                      "the intended chat must register the same task_id first")
                 target_task = next((r for r in self.store.task_rows(self.project) if r["id"] == task_id), None)
-                if target_task is None or target_task["status"] in TASK_FINISHED:
+                if target_task is None or target_task["status"] in TASK_CLOSED:
                     raise ValueError("task destination is no longer open")
             task_rows = self.store.task_rows(self.project)
             context = render_task_context(task_rows, task_id)
@@ -1272,8 +1284,9 @@ class Session:
                   "action": {"type": "string", "enum": ["get", "confirm", "pin", "unpin", "archive"]}},
                  ["id"], self.note),
             Tool("tasks", "Shared work ledger: create observable goals (parent_id for children), report with "
-                 "evidence, verify. A reported task is not done; parents wait for checked children.",
-                 {"action": {"type": "string", "enum": ["list", "create", "status", "history", "start", "block", "report", "verify", "reopen", "assign"]},
+                 "evidence, verify. A reported task is not done; parents wait for checked children. "
+                 "drop (with reason) closes work no longer needed without calling it done.",
+                 {"action": {"type": "string", "enum": ["list", "create", "status", "history", "start", "block", "report", "verify", "reopen", "assign", "drop"]},
                   "id": {"type": "integer"}, "title": {**s, "maxLength": 200},
                   "criterion": {**s, "maxLength": 2000}, "parent_id": {"type": "integer"},
                   "owner": {**s, "maxLength": 120, "description": "agent name, or role:NAME from the team"}, "evidence": {**s, "maxLength": 4000},
@@ -1607,7 +1620,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         head.append("work ledger (reported ≠ checked):\n" + task_overview)
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='collaboration_tasks'").fetchone():
         modes = store.db.execute("SELECT c.task,c.config FROM collaboration_tasks c JOIN tasks t ON t.id=c.task AND t.project=c.project "
-                                 "WHERE c.project=? AND t.status NOT IN ('verified','self_verified','cancelled') ORDER BY c.updated DESC LIMIT 3", (project.key,)).fetchall()
+                                 "WHERE c.project=? AND t.status NOT IN ('verified','self_verified','dropped') ORDER BY c.updated DESC LIMIT 3", (project.key,)).fetchall()
         if modes:
             head.append("collaboration: " + "; ".join(f"#{r['task']} {json.loads(r['config'])['mode']} → collaborate(status, task_id)" for r in modes))
 

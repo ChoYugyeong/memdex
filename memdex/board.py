@@ -69,10 +69,14 @@ def snapshot(path, project, limit, message_id=None, *, before=None, thread=False
             if task_links:
                 result.message_tasks = _message_tasks(db, project.key, result.messages)
         if message_id is None and before is None and "tasks" in tables:
+            # This reader also opens databases an older memdex wrote, which have no drop columns yet.
+            have = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+            drop = "drop_reason,dropper" if "drop_reason" in have else "'' AS drop_reason,'' AS dropper"
             result.tasks = db.execute(
                 "SELECT id,parent_id,title,status,owner,blocker,criterion,reporter,verifier,report_evidence,"
-                "verification_evidence,reported_at,verified_at FROM tasks WHERE project=? "
-                "ORDER BY status IN ('verified','self_verified'), updated_at DESC,id", key).fetchall()
+                f"verification_evidence,reported_at,verified_at,{drop} FROM tasks WHERE project=? "
+                "ORDER BY status IN ('verified','self_verified','dropped'), status='dropped', updated_at DESC,id",
+                key).fetchall()
         if message_id is None and before is None and "sessions" in tables:
             result.sessions = db.execute("SELECT agent,last_seen_at FROM sessions WHERE project=? "
                                          "ORDER BY last_seen_at DESC,agent", key).fetchall()
@@ -104,7 +108,7 @@ def _team(db, project, tasks):
         # A task reassigned by name keeps no seat, and one whose seat moved to another agent is not that seat's.
         open_tasks = [t["id"] for t in tasks if held.get(t["id"]) == seat["role"]
                       and team.family(t["owner"] or "") == seat["agent"]
-                      and t["status"] not in ("verified", "self_verified")]
+                      and t["status"] not in ("verified", "self_verified", "dropped")]
         result.append(dict(seat, guide=seat.get("guide"), launched=seat["agent"] in team.LAUNCHED,
                            tasks=sorted(open_tasks)))
     return result

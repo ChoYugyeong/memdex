@@ -133,7 +133,7 @@ class Guard:
             db.row_factory = sqlite3.Row
             rows = db.execute("SELECT DISTINCT r.project,r.task_id,r.agent FROM chat_routes r JOIN tasks t "
                               "ON t.project=r.project AND t.id=r.task_id WHERE r.conversation_id=? "
-                              "AND t.status NOT IN ('verified','self_verified')", (raw_id,)).fetchall()
+                              "AND t.status NOT IN ('verified','self_verified','dropped')", (raw_id,)).fetchall()
         scopes = {(r["project"], r["task_id"]) for r in rows if provider_family(r["agent"]) == family}
         if expected_task is not None:
             scopes = {s for s in scopes if s[1] == expected_task}

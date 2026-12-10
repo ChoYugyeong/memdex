@@ -8,7 +8,7 @@ from .board import message_content, read_db
 from . import studio_auto, studio_variants, studio_workspace, studio_participants as participants
 from . import collaboration, studio_collaboration
 from .store import STUDIO_OPERATOR, Store
-from .tools import TASK_FINISHED, render_task_context
+from .tools import TASK_CLOSED, render_task_context
 
 
 def _directory(db, project):
@@ -23,7 +23,7 @@ def _directory(db, project):
             row = dict(raw)
             routed.add(row["agent"].lower())
             task = tasks.get(row.get("task_id"))
-            if row.get("task_id") is not None and (task is None or task["status"] in TASK_FINISHED):
+            if row.get("task_id") is not None and (task is None or task["status"] in TASK_CLOSED):
                 continue
             addresses.append(dict(id=row["route"], agent=row["agent"], label=row["label"] or "",
                                   task=row.get("task_id"), title=task["title"] if task else "", seen=row["last_seen_at"]))

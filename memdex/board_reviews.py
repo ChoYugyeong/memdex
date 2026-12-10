@@ -51,7 +51,7 @@ def _id(value):
 def _open_task(db, project, task_id):
     task = db.execute("SELECT title,criterion,status FROM tasks WHERE project=? AND id=?",
                       (project.key, _id(task_id))).fetchone()
-    if task is None or task["status"] in ("verified", "self_verified"):
+    if task is None or task["status"] in ("verified", "self_verified", "dropped"):
         raise ValueError("Select an open task in this project.")
     return task
 

@@ -603,8 +603,9 @@ def _task_stale(args) -> int:
             under = sum(leaf is not root for leaf in goal["open"])
             print(f"#{root['id']} [{root['status']}] {int((now - goal['touched']) // 86400)}d{owner} · "
                   f"{' '.join(str(root['title']).split())[:120]}" + (f"  (+{under} open under it)" if under else ""))
-        print("nothing is closed automatically. Finish one, `memdex task block ID --reason \"...\"`, or "
-              "`memdex task assign ID --owner NAME`; the brief names these in one line instead of listing them.")
+        print("nothing is closed automatically. Finish one, hand it on with `memdex task assign ID --owner NAME`, "
+              "or close one that is no longer needed with `memdex task drop ID --reason \"...\"` "
+              "(recorded as dropped, not as done; `reopen` brings it back).")
     return 0
 
 
@@ -1203,7 +1204,7 @@ def cmd_stats(args) -> int:
     }
     tasks_total = q("SELECT count(*) FROM tasks")
     tasks_verified = q("SELECT count(*) FROM tasks WHERE status='verified'")
-    tasks_open = q("SELECT count(*) FROM tasks WHERE status NOT IN ('verified', 'self_verified')")
+    tasks_open = q("SELECT count(*) FROM tasks WHERE status NOT IN ('verified', 'self_verified', 'dropped')")
     print(f"coordination: {projects_seen} project(s)  {len(agents_seen)} agent family(ies)"
           f"{' (' + ', '.join(sorted(agents_seen)[:6]) + ')' if agents_seen else ''}  "
           f"tasks {tasks_total} ({tasks_open} open, {tasks_verified} peer-verified)")
@@ -1521,7 +1522,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp = add("task", cmd_task, "plan and track work with blockers and evidence-backed completion")
     sp.add_argument("action", nargs="?", default="list",
                     choices=["list", "create", "status", "history", "start", "block", "report", "verify", "reopen", "assign",
-                             "stale"])
+                             "drop", "stale"])
     sp.add_argument("id", nargs="?", help="task id for status/history/transitions; create: the title")
     sp.add_argument("--days", type=float, default=None, help="stale: untouched for this many days (default 14)")
     sp.add_argument("--all", dest="everywhere", action="store_true", help="stale: count them in every project")

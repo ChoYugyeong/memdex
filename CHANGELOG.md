@@ -5,6 +5,21 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A task can be dropped.** `memdex task drop ID --reason "..."` (MCP: `tasks(action=drop)`) closes work
+  that is no longer needed, with who dropped it and why, and without anyone claiming it was done. Until now
+  the only way to close such a task was to report and verify it, which is a false record, so obsolete goals
+  stayed open for months. A dropped task leaves the brief, the stale list and the open counts; it is never
+  counted as checked (`1/2 leaf checks, 1 dropped`). Dropping a goal drops the open work under it and keeps
+  what was checked; checked work cannot be dropped. `reopen` brings a dropped task back as todo, and new or
+  reopened work under a dropped goal reopens the goal. The board and Studio show the state and its reason.
+
+### Upgrade note
+- **Database schema v18.** The first run of this version rebuilds the `tasks` table to allow the new status
+  (one transaction; ids, history and bindings are kept; 0.01 s on a 236 MB database with 382 tasks). An
+  older memdex then refuses the database, as it does for every schema change, so update every copy on the
+  machine together: `pip install -U memdex-mcp`, and a Studio build that bundles this version.
+
 ### Changed
 - **Studio's chat list shows about twice as many chats.** A row is one title line with a short date on the
   right and one line of who answered and how the answer starts, under day headings (Today, Yesterday, Last

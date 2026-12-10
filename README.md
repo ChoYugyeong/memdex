@@ -558,6 +558,7 @@ memdex task start 2
 memdex task report 2 --evidence "Draft saved at output/portfolio.pdf"
 memdex task verify 2 --agent reviewer --evidence "Opened the PDF and checked all requested pages"
 memdex task stale                       # open goals untouched for 14+ days (--all: every project); closes nothing
+memdex task drop 1 --reason "The vendor closed that API"  # no longer needed: closed as dropped, not as done (reopen undoes it)
 memdex claim src/store.py --intent "refactor"
 memdex claim src/store.py --exclusive  # lock: other agents' claims on it are refused
 memdex post "compression is underway" --group --to claude --task 2

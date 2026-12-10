@@ -51,7 +51,7 @@ def _explorer(data, project):
     tasks = []
     for row in data.tasks:
         task = dict(row)
-        for name in ("report_evidence", "verification_evidence"):
+        for name in ("report_evidence", "verification_evidence", "drop_reason"):
             task[name] = (task.get(name) or "")[:600]
         tasks.append(task)
     events = [{"task": e["task_id"], "actor": e["actor"], "action": e["action"],

@@ -87,7 +87,7 @@ function qaTaskList(prefer) {
 }
 function qaWritable() {
   const task = data.tasks.find(item => item.id === qaTask);
-  return !qaReadOnly && task && !["verified","self_verified"].includes(task.status);
+  return !qaReadOnly && task && !["verified","self_verified","dropped"].includes(task.status);
 }
 function qaPanels() {
   const writable = qaWritable();

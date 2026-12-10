@@ -210,6 +210,7 @@ body.qa-open .mobile-nav {display:none}
 .task-state[data-status="blocked"] {color:var(--error-fg,#ff8f7a)}
 .task-state[data-status="reported"] {color:var(--amber)}
 .task-state[data-status="self_verified"],.task-state[data-status="verified"] {color:var(--green)}
+.task-status[data-status="dropped"] {color:var(--muted)}
 .task-card {display:grid;gap:8px;white-space:normal;max-height:42vh;overflow:auto}
 .task-head {display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .task-status {display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:4px;padding:2px 8px;font-weight:600}
