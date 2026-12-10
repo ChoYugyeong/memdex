@@ -15,6 +15,13 @@ All notable changes to memdex are listed here. The format follows
 - **Studio's explorer lists a week of AI sessions**, each with what it is working on instead of an id; earlier
   ones open from one row. The explorer is wider so task titles can be read, rows in the details panel end in
   an ellipsis instead of running off the edge, and a project memory shows three lines until it is opened.
+- **The brief stops listing goals nobody touches.** An open goal with no change for 14 days, in it or in
+  any task under it, is named in one closing line of the work ledger (`3 open goal(s) untouched for 14+
+  days (#28, #57, #84): not listed`) instead of taking the ledger's lines. On the author's machine 53 open
+  goals in 12 projects were that old, and every session start showed the same month-old ones ahead of live
+  work. `memdex task stale` lists them with their age and owner, `--all` counts them per project; nothing is
+  closed or changed. `MEMDEX_TASK_STALE_DAYS` sets the days, `0` restores the old listing. Handoffs, message
+  context and `tasks(action=list)` are unchanged.
 
 ### Fixed
 - **A stopped Ollama no longer slows every call.** With `MEMDEX_EMBED` set and the server not running, each

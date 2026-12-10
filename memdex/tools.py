@@ -286,9 +286,58 @@ def render_task_tree(rows, max_items: int = 30, max_chars: int = 20000, *, compa
     return clip(output, max_chars)
 
 
-def render_task_overview(rows, max_roots: int = 4, max_leaves: int = 8, max_chars: int = 1600) -> str:
-    """Session-start/handoff summary: show open outcomes and their blockers, not a greenwashed total."""
+# Open work nobody has touched for this long stops taking lines in the brief: it is named in one line and
+# left for the user to judge. On the author's machine 59 of 92 open tasks were older than this, and every
+# session start listed the same month-old goals ahead of the live ones. MEMDEX_TASK_STALE_DAYS; 0 = never.
+TASK_STALE_DAYS = 14.0
+
+
+def task_stale_days() -> float:
+    try:
+        return max(0.0, float(os.environ.get("MEMDEX_TASK_STALE_DAYS", TASK_STALE_DAYS)))
+    except ValueError:
+        return TASK_STALE_DAYS
+
+
+def open_goals(rows) -> list[dict[str, Any]]:
+    """Root tasks with unfinished work, each with its open leaves and when anything under it last changed."""
     tasks = [dict(r) for r in rows]
+    children: dict[int, list[dict[str, Any]]] = {}
+    for task in tasks:
+        if task["parent_id"] is not None:
+            children.setdefault(int(task["parent_id"]), []).append(task)
+
+    def subtree(node):
+        return [node] + [n for child in children.get(int(node["id"]), []) for n in subtree(child)]
+
+    goals = []
+    for root in (t for t in tasks if t["parent_id"] is None):
+        nodes = subtree(root)
+        leaves = [n for n in nodes if not children.get(int(n["id"]))]
+        pending = [leaf for leaf in leaves if leaf["status"] not in TASK_FINISHED]
+        if root["status"] not in TASK_FINISHED or pending:
+            touched = max(float(n.get("updated_at") or n.get("created_at") or 0) for n in nodes)
+            goals.append(dict(root=root, open=pending, leaves=leaves, touched=touched))
+    return goals
+
+
+def stale_goals(rows, days: Optional[float] = None, now: Optional[float] = None) -> list[dict[str, Any]]:
+    days = task_stale_days() if days is None else max(0.0, float(days))
+    if not days:
+        return []
+    cutoff = (time.time() if now is None else now) - days * 86400
+    return [g for g in open_goals(rows) if g["touched"] < cutoff]
+
+
+def render_task_overview(rows, max_roots: int = 4, max_leaves: int = 8, max_chars: int = 1600,
+                         fold_stale: bool = False) -> str:
+    """Session-start/handoff summary: show open outcomes and their blockers, not a greenwashed total.
+
+    fold_stale names goals untouched for TASK_STALE_DAYS in one closing line instead of listing them, so
+    the lines go to work that is moving.
+    """
+    tasks = [dict(r) for r in rows]
+    stale_ids = {int(g["root"]["id"]) for g in stale_goals(tasks)} if fold_stale else set()
     by_id = {int(t["id"]): t for t in tasks}
     children: dict[int, list[dict[str, Any]]] = {}
     roots = []
@@ -310,6 +359,8 @@ def render_task_overview(rows, max_roots: int = 4, max_leaves: int = 8, max_char
         pending = [leaf for leaf in leaves(root) if leaf["status"] not in TASK_FINISHED]
         if root["status"] not in TASK_FINISHED or pending:
             active_roots.append((root, pending))
+    stale = [root for root, _ in active_roots if int(root["id"]) in stale_ids]
+    active_roots = [pair for pair in active_roots if int(pair[0]["id"]) not in stale_ids]
     for root, open_leaves in active_roots[:max_roots]:
         all_leaves = leaves(root)
         shown_roots += 1
@@ -344,7 +395,13 @@ def render_task_overview(rows, max_roots: int = 4, max_leaves: int = 8, max_char
                          for root, pending in active_roots[:max_roots]) - shown_leaves
     if omitted_leaves > 0:
         lines.append(f"… {omitted_leaves} more open task(s) under the shown goal(s)")
-    return clip("\n".join(lines), max_chars)
+    body = clip("\n".join(lines), max_chars)
+    if stale:
+        ids = ", ".join(f"#{root['id']}" for root in stale[:6]) + (f" +{len(stale) - 6}" if len(stale) > 6 else "")
+        fold = (f"{len(stale)} open goal(s) untouched for {task_stale_days():g}+ days ({ids}): not listed; "
+                "if one is yours, finish it or block it with the reason — tasks(action=list)")
+        body = f"{body}\n{fold}" if body else fold
+    return body
 
 
 def is_dsh_agent(name: str) -> bool:
@@ -1545,7 +1602,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         head.append("\n".join(block))
     # Open work and blockers stay next to the handoff so a partial attempt is not compressed into a
     # single optimistic "done" sentence. `reported` is shown as awaiting a check, never as complete.
-    task_overview = render_task_overview(store.task_rows(project))
+    task_overview = render_task_overview(store.task_rows(project), fold_stale=True)
     if task_overview:
         head.append("work ledger (reported ≠ checked):\n" + task_overview)
     if store.db.execute("SELECT 1 FROM sqlite_master WHERE name='collaboration_tasks'").fetchone():

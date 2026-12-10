@@ -566,7 +566,51 @@ def cmd_handoff(args) -> int:
     return 0
 
 
+def _task_stale(args) -> int:
+    """Open goals nothing has touched for a while, for the user to judge. Read-only: nothing is closed."""
+    from .tools import stale_goals, task_stale_days
+    days = task_stale_days() if args.days is None else max(0.0, args.days)
+    if not days:
+        print("stale tasks are off (0 days); pass --days N")
+        return 0
+    session = _session(args)
+    with closing(session.store) as store:
+        if args.everywhere:
+            by_project: dict[str, list] = {}
+            for row in store.db.execute("SELECT * FROM tasks ORDER BY project, id"):
+                by_project.setdefault(row["project"], []).append(row)
+            found = [(key, stale_goals(rows, days)) for key, rows in by_project.items()]
+            found = sorted(((k, g) for k, g in found if g), key=lambda item: -len(item[1]))
+            if not found:
+                print(f"no open goal has gone {days:g}+ days without a change, in any project.")
+                return 0
+            total = sum(len(g) for _, g in found)
+            print(f"{total} open goal(s) untouched for {days:g}+ days in {len(found)} project(s):")
+            for key, goals in found:
+                ids = ", ".join(f"#{g['root']['id']}" for g in goals[:8]) + (" …" if len(goals) > 8 else "")
+                print(f"  {len(goals):3d}  {os.path.basename(os.path.normpath(key)) or key}  ({ids})")
+            print("see one project's: memdex task stale --path FOLDER")
+            return 0
+        goals = stale_goals(store.task_rows(session.project), days)
+        if not goals:
+            print(f"no open goal in {session.project.name} has gone {days:g}+ days without a change.")
+            return 0
+        now = time.time()
+        print(f"{len(goals)} open goal(s) in {session.project.name} untouched for {days:g}+ days:")
+        for goal in goals:
+            root = goal["root"]
+            owner = f" · owner={root['owner']}" if root["owner"] else ""
+            under = sum(leaf is not root for leaf in goal["open"])
+            print(f"#{root['id']} [{root['status']}] {int((now - goal['touched']) // 86400)}d{owner} · "
+                  f"{' '.join(str(root['title']).split())[:120]}" + (f"  (+{under} open under it)" if under else ""))
+        print("nothing is closed automatically. Finish one, `memdex task block ID --reason \"...\"`, or "
+              "`memdex task assign ID --owner NAME`; the brief names these in one line instead of listing them.")
+    return 0
+
+
 def cmd_task(args) -> int:
+    if args.action == "stale":
+        return _task_stale(args)
     title, task_id = args.title, args.id
     if task_id is not None:
         if args.action == "create" and not title and not str(task_id).lstrip("#").isdigit():
@@ -1476,8 +1520,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--files", nargs="*", default=None)
     sp = add("task", cmd_task, "plan and track work with blockers and evidence-backed completion")
     sp.add_argument("action", nargs="?", default="list",
-                    choices=["list", "create", "status", "history", "start", "block", "report", "verify", "reopen", "assign"])
+                    choices=["list", "create", "status", "history", "start", "block", "report", "verify", "reopen", "assign",
+                             "stale"])
     sp.add_argument("id", nargs="?", help="task id for status/history/transitions; create: the title")
+    sp.add_argument("--days", type=float, default=None, help="stale: untouched for this many days (default 14)")
+    sp.add_argument("--all", dest="everywhere", action="store_true", help="stale: count them in every project")
     sp.add_argument("--title", default="", help="create: short task title")
     sp.add_argument("--criterion", default="", help="create: observable acceptance criterion")
     sp.add_argument("--parent", type=int, default=None, help="create: parent task id")

@@ -557,6 +557,7 @@ memdex task list                         # shows blocked DeepSeek and active por
 memdex task start 2
 memdex task report 2 --evidence "Draft saved at output/portfolio.pdf"
 memdex task verify 2 --agent reviewer --evidence "Opened the PDF and checked all requested pages"
+memdex task stale                       # open goals untouched for 14+ days (--all: every project); closes nothing
 memdex claim src/store.py --intent "refactor"
 memdex claim src/store.py --exclusive  # lock: other agents' claims on it are refused
 memdex post "compression is underway" --group --to claude --task 2
@@ -733,6 +734,7 @@ agents save real 2–6 line summaries.
 | `MEMDEX_EMBED` | off | `ollama:<model>` turns on semantic search, e.g. `ollama:bge-m3` (multilingual): notes, summaries and a short metadata card per file (path, language, symbols, docstring). `memdex index` embeds the cards; the brief tops them up when the model is loaded. |
 | `MEMDEX_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama endpoint. Unreachable → silent fallback to keyword search. |
 | `MEMDEX_EMBED_RETRY` | `300` | Seconds memdex leaves a model server alone after it fails to answer. The pause is shared by every memdex process on the database (a marker file beside it), so a stopped Ollama costs one failed connection every five minutes instead of about three seconds on every brief and search; `0` asks on every call. `memdex doctor` always checks live. |
+| `MEMDEX_TASK_STALE_DAYS` | `14` | An open goal nothing has touched for this many days (the goal or any task under it) is named in one closing line of the brief's work ledger instead of being listed, so the lines go to work that is moving. `memdex task stale` lists them; nothing is closed. `0` lists everything as before. |
 | `MEMDEX_KENSAKU` | `kensaku-cli` on PATH | Path to Kensaku's CLI, or `off`. |
 
 **What is never read:** files that look like secrets (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`,
