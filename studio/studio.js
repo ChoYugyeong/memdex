@@ -2008,6 +2008,8 @@
                    sideSection(label("In progress", "진행 중"), of("in_progress"), label("Nothing is in progress.", "진행 중인 작업이 없어요.")),
                    sideSection(label("To do", "할 일"), of("todo"), label("Nothing is waiting to start.", "시작을 기다리는 작업이 없어요.")),
                    sideSection(label("Checked", "확인 끝남"), [...of("self_verified"), ...of("verified")], label("Nothing has been checked yet.", "확인이 끝난 작업이 아직 없어요.")));
+        // Dropped work is shown only when there is some: closed as not needed, never counted as checked.
+        if (of("dropped").length) parts.push(sideSection(label("Dropped", "폐기"), of("dropped"), ""));
       }
     } else if (sideTab === "team") {
       const seats = data.team || [];

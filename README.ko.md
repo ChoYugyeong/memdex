@@ -532,6 +532,8 @@ memdex task start 2
 memdex task report 2 --evidence "output/portfolio.pdf에 초안 저장"
 memdex task verify 2 --agent reviewer --evidence "PDF를 열어 요청된 페이지를 모두 확인"
 memdex task stale                       # 14일 넘게 손대지 않은 열린 목표 (--all: 모든 프로젝트). 아무것도 닫지 않음
+memdex task drop 1 --reason "업체가 그 API를 닫음"  # 더는 필요 없음: 완료가 아니라 폐기로 닫음 (reopen으로 되돌림)
+memdex task drop 28,57,84 --reason "새 가져오기 도구로 대체"  # 여러 개를 같은 이유로 한 번에
 memdex claim src/store.py --intent "리팩터링"
 memdex claim src/store.py --exclusive  # 잠금: 다른 에이전트의 claim이 거부됩니다
 memdex post "압축 작업 진행 중" --group --to claude --task 2

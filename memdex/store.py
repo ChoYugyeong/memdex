@@ -64,11 +64,12 @@ CREATE TABLE IF NOT EXISTS tasks(
     id INTEGER PRIMARY KEY, project TEXT NOT NULL, parent_id INTEGER, title TEXT NOT NULL,
     criterion TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN (
-        'todo','in_progress','blocked','reported','self_verified','verified')),
+        'todo','in_progress','blocked','reported','self_verified','verified','dropped')),
     blocker TEXT NOT NULL DEFAULT '', report_evidence TEXT NOT NULL DEFAULT '',
     verification_evidence TEXT NOT NULL DEFAULT '', reporter TEXT NOT NULL DEFAULT '',
     verifier TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at REAL NOT NULL,
-    updated_at REAL NOT NULL, reported_at REAL, verified_at REAL, uid TEXT);
+    updated_at REAL NOT NULL, reported_at REAL, verified_at REAL, uid TEXT,
+    drop_reason TEXT NOT NULL DEFAULT '', dropper TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS tasks_project_parent ON tasks(project, parent_id, id);
 CREATE INDEX IF NOT EXISTS tasks_project_status ON tasks(project, status, updated_at);
 CREATE TABLE IF NOT EXISTS task_events(
@@ -104,7 +105,7 @@ MACHINE_KINDS = ("tool",)
 # Bumped whenever SCHEMA changes. Databases carry it in PRAGMA user_version, so a
 # newer memdex can refuse to write into a schema it does not understand, and an
 # older one can be upgraded instead of failing on a missing column.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 # Columns that later versions added. Applied after the migrations as an idempotent top-up, because a
 # migration script that alters two columns aborts on the first "duplicate column" and never reaches the
@@ -213,7 +214,16 @@ MIGRATIONS: dict[int, str] = {
     # another machine; a message that came from one carries that machine in `origin`. The columns are
     # added by LATE_COLUMNS and filled by ensure_sync_uids.
     19: "SELECT 1;",
+    # v20: a task can be dropped: closed with a reason, without anyone claiming it was done. Until now the
+    # only way to close work nobody needed any more was to report and verify it, which is a false record.
+    # SQLite cannot alter a CHECK constraint, so Store._allow_dropped_tasks rebuilds the table in code.
 }
+
+
+def _table_sql(name: str) -> str:
+    """The CREATE TABLE statement SCHEMA holds for one table, so a rebuilt table cannot drift from it."""
+    start = SCHEMA.index(f"CREATE TABLE IF NOT EXISTS {name}(")
+    return SCHEMA[start:SCHEMA.index(");", start) + 2]
 
 # Activation: how accessible a memory is, after ACT-R's base-level learning (Anderson & Schooler
 # 1991): the sum of t^-0.5 over every past use. memdex keeps two uses per note — creation and the
@@ -490,6 +500,8 @@ class Store:
                 self._restore_superseded_note_index()
             if version == 18:
                 self._add_claim_session()
+            if version == 20:
+                self._allow_dropped_tasks()
             self.db.execute(f"PRAGMA user_version={version}")
         self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         return SCHEMA_VERSION
@@ -515,6 +527,40 @@ class Store:
         except BaseException:
             self.db.rollback()
             raise
+
+    def _allow_dropped_tasks(self) -> None:
+        """v20: let tasks.status hold 'dropped' and record who dropped a task and why.
+
+        The status column has a CHECK constraint, which SQLite cannot alter, so the table is copied
+        into one with the current shape. It runs in one transaction: a crash leaves the old table
+        whole. Ids are kept, so events, chat bindings and seats that name a task still point at it.
+        """
+        def current() -> Optional[str]:
+            row = self.db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()
+            return row[0] if row else None
+
+        shape = current()
+        if shape is None or "'dropped'" in shape:
+            return  # created from SCHEMA, or another process rebuilt it first
+        with write_transaction(self.db):
+            shape = current()  # look again under the write lock
+            if shape is None or "'dropped'" in shape:
+                return
+            self.db.execute("DROP TABLE IF EXISTS tasks_v20")
+            self.db.execute(_table_sql("tasks").replace("IF NOT EXISTS tasks(", "tasks_v20(", 1))
+            new = {row[1] for row in self.db.execute("PRAGMA table_info(tasks_v20)")}
+            shared = ",".join(row[1] for row in self.db.execute("PRAGMA table_info(tasks)") if row[1] in new)
+            self.db.execute(f"INSERT INTO tasks_v20({shared}) SELECT {shared} FROM tasks")
+            before, after = (self.db.execute(f"SELECT count(*), coalesce(max(id), 0) FROM {table}").fetchone()
+                             for table in ("tasks", "tasks_v20"))
+            if tuple(before) != tuple(after):
+                raise RuntimeError(f"task table rebuild copied {tuple(after)} of {tuple(before)}; nothing was changed")
+            indexes = [row[0] for row in self.db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='tasks' AND sql IS NOT NULL")]
+            self.db.execute("DROP TABLE tasks")  # takes its indexes with it
+            self.db.execute("ALTER TABLE tasks_v20 RENAME TO tasks")
+            for statement in indexes:
+                self.db.execute(statement)
 
     def _make_fts(self) -> bool:
         exists = self.db.execute("SELECT sql FROM sqlite_master WHERE name='fts'").fetchone()
@@ -1632,10 +1678,10 @@ class Store:
                                   (project_key, current)).fetchone()
             if row is None:
                 break
-            if row["status"] in ("reported", "self_verified", "verified"):
+            if row["status"] in ("reported", "self_verified", "verified", "dropped"):
                 self.db.execute("UPDATE tasks SET status='in_progress', blocker='', report_evidence='', "
                                 "verification_evidence='', reporter='', verifier='', reported_at=NULL, "
-                                "verified_at=NULL, updated_at=? WHERE project=? AND id=?",
+                                "verified_at=NULL, drop_reason='', dropper='', updated_at=? WHERE project=? AND id=?",
                                 (now, project_key, current))
                 self.db.execute("INSERT INTO task_events(project,task_id,actor,action,detail,created_at) "
                                 "VALUES(?,?,?,'auto_reopened',?,?)",
@@ -1688,15 +1734,22 @@ class Store:
         detail, owner = _clean_task_text(detail), _clean_task_text(owner).lower()
         if len(detail) > 4000:
             raise ValueError("task evidence or reason must be 4,000 characters or fewer")
-        if action not in ("start", "block", "report", "verify", "reopen", "assign"):
-            raise ValueError("task action must be start, block, report, verify, reopen, or assign")
+        if action not in ("start", "block", "report", "verify", "reopen", "assign", "drop"):
+            raise ValueError("task action must be start, block, report, verify, reopen, assign, or drop")
         now = time.time()
+        also_dropped: list[int] = []
         with write_transaction(self.db):
             row = self.db.execute("SELECT * FROM tasks WHERE project=? AND id=?",
                                   (project.key, int(task_id))).fetchone()
             if row is None:
                 raise ValueError(f"task #{task_id} was not found in this project")
             status = row["status"]
+            if status == "dropped" and action not in ("reopen", "drop"):
+                # Whoever was working on it may not know it was closed: say who did and why, and the way back.
+                why = " ".join(str(row["drop_reason"] or "").split())
+                raise ValueError(f"task #{task_id} was dropped by {row['dropper'] or 'unknown'} as no longer needed"
+                                 + (f" ({why[:200]})" if why else "")
+                                 + "; if it is needed after all, reopen it with the reason first")
             if action == "start":
                 if status not in ("todo", "blocked"):
                     raise ValueError(f"task #{task_id} is {status}; only todo or blocked work can start")
@@ -1717,7 +1770,8 @@ class Store:
                 if not detail:
                     raise ValueError("a completion report requires evidence (for example a test result, file, or observed setting)")
                 unfinished = self.db.execute(
-                    "SELECT id,status FROM tasks WHERE project=? AND parent_id=? AND status NOT IN ('self_verified','verified') "
+                    "SELECT id,status FROM tasks WHERE project=? AND parent_id=? "
+                    "AND status NOT IN ('self_verified','verified','dropped') "
                     "ORDER BY id", (project.key, int(task_id))).fetchall()
                 if unfinished:
                     refs = ", ".join(f"#{c['id']} {c['status']}" for c in unfinished[:8])
@@ -1741,16 +1795,45 @@ class Store:
                                 "WHERE project=? AND id=?",
                                 (final_state, detail, actor, now, now, project.key, int(task_id)))
             elif action == "reopen":
-                if status not in ("reported", "self_verified", "verified"):
-                    raise ValueError(f"task #{task_id} is {status}; only reported or checked work can reopen")
+                if status not in ("reported", "self_verified", "verified", "dropped"):
+                    raise ValueError(f"task #{task_id} is {status}; only reported, checked or dropped work can reopen")
                 if not detail:
                     raise ValueError("reopening a task requires a reason")
-                self.db.execute("UPDATE tasks SET status='in_progress',blocker='',report_evidence='', "
+                # Nobody was working on a dropped task, so it returns to todo; tasks dropped with it stay
+                # dropped until each is reopened.
+                self.db.execute("UPDATE tasks SET status=?,blocker='',report_evidence='', "
                                 "verification_evidence='',reporter='',verifier='',reported_at=NULL, "
-                                "verified_at=NULL,updated_at=? WHERE project=? AND id=?",
-                                (now, project.key, int(task_id)))
+                                "verified_at=NULL,drop_reason='',dropper='',updated_at=? WHERE project=? AND id=?",
+                                ("todo" if status == "dropped" else "in_progress", now, project.key, int(task_id)))
                 self._reopen_completed_ancestors(project.key, row["parent_id"], actor,
                                                  f"descendant task #{task_id} reopened", now)
+            elif action == "drop":
+                # Closing work nobody needs any more. It is not a completion: no evidence is taken, the
+                # status says so, and a checked task cannot be dropped.
+                if status == "dropped":
+                    raise ValueError(f"task #{task_id} is already dropped")
+                if status in ("self_verified", "verified"):
+                    raise ValueError(f"task #{task_id} is {status}; checked work stays checked (reopen it first)")
+                if not detail:
+                    raise ValueError("dropping a task requires the reason it is no longer needed")
+                self.db.execute("UPDATE tasks SET status='dropped',drop_reason=?,dropper=?,updated_at=? "
+                                "WHERE project=? AND id=?", (detail, actor, now, project.key, int(task_id)))
+                # Open work under a dropped goal goes with it; checked work under it stays checked.
+                parents = [int(task_id)]
+                while parents:
+                    marks = ",".join("?" * len(parents))
+                    below = self.db.execute(f"SELECT id,status FROM tasks WHERE project=? AND parent_id IN ({marks}) "
+                                            "ORDER BY id", (project.key, *parents)).fetchall()
+                    parents = [int(child["id"]) for child in below]
+                    also_dropped += [int(child["id"]) for child in below
+                                     if child["status"] not in ("self_verified", "verified", "dropped")]
+                for child_id in also_dropped:
+                    self.db.execute("UPDATE tasks SET status='dropped',drop_reason=?,dropper=?,updated_at=? "
+                                    "WHERE project=? AND id=?",
+                                    (f"dropped with #{task_id}: {detail}"[:4000], actor, now, project.key, child_id))
+                    self.db.execute("INSERT INTO task_events(project,task_id,actor,action,detail,created_at) "
+                                    "VALUES(?,?,?,'auto_dropped',?,?)",
+                                    (project.key, child_id, actor, f"parent task #{task_id} dropped", now))
             else:  # assign
                 if status not in ("todo", "in_progress", "blocked"):
                     raise ValueError(f"task #{task_id} is {status}; reopen it before reassigning")
@@ -1767,6 +1850,9 @@ class Store:
         suffix = " (peer-checked; agent name is self-declared, not authenticated)" \
             if after["status"] == "verified" else \
                  " (self-checked; no second agent reviewed it)" if after["status"] == "self_verified" else ""
+        if action == "drop":
+            suffix = " (closed as not needed, not as done" + (
+                f"; {len(also_dropped)} open task(s) under it dropped too" if also_dropped else "") + ")"
         return f"task #{task_id}: {state}{suffix}."
 
     # ---------------------------------------------------------------- agents: messages and claims
@@ -1786,7 +1872,7 @@ class Store:
             task_id = _task_id(task_id)
             task = self.db.execute("SELECT status FROM tasks WHERE project=? AND id=?",
                                    (project.key, task_id)).fetchone()
-            if task is None or task["status"] in ("verified", "self_verified"):
+            if task is None or task["status"] in ("verified", "self_verified", "dropped"):
                 raise ValueError("chat task binding requires an open task in this project")
         with self.db:
             cur = self.db.execute(

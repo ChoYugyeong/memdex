@@ -6,11 +6,30 @@ All notable changes to memdex are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A task can be dropped.** `memdex task drop ID --reason "..."` (MCP: `tasks(action=drop)`) closes work
+  that is no longer needed, with who dropped it and why, and without anyone claiming it was done. Until now
+  the only way to close such a task was to report and verify it, which is a false record, so obsolete goals
+  stayed open for months. A dropped task leaves the brief, the stale list and the open counts; it is never
+  counted as checked (`1/2 leaf checks, 1 dropped`). Dropping a goal drops the open work under it and keeps
+  what was checked; checked work cannot be dropped. `reopen` brings a dropped task back as todo, and new or
+  reopened work under a dropped goal reopens the goal. The board and Studio show the state and its reason.
+  - Several at once, after reading `memdex task stale`: `memdex task drop 28,57,84 --reason "..."`. Each is
+    its own change; one that cannot be dropped is named and left alone, and the exit code says so.
+  - An agent that still tries to start, report or verify a dropped task is told who dropped it and why, and
+    that `reopen` is the way back, instead of a bare "cannot start a dropped task".
+  - `memdex sync` carries the state, its reason and who dropped it to your other machines, and a reopen
+    back. A machine still on 0.9.0 leaves its copy of such a task as it was until it updates.
 - **A walkthrough and a skill for linking machines.** `docs/multi-machine.md` takes two machines from
   nothing to a working `memdex sync` with Syncthing as the folder carrier (a Windows script,
   `skills/memdex-link/scripts/link-syncthing.ps1`, and the equivalent commands for macOS and Linux), and
   covers sharing Claude Code chat history the same way. The skill `skills/memdex-link` gives agents the
   same procedure, the daily checks and the common failures.
+
+### Upgrade note
+- **Database schema v20.** The first run of this version rebuilds the `tasks` table to allow the new status
+  (one transaction; ids, history and bindings are kept; 0.01 s on a copy of the author's 236 MB database). An
+  older memdex then refuses the database, as it does for every schema change, so update every copy on the
+  machine together: `pip install -U memdex-mcp`, and a Studio build that bundles this version.
 
 ## [0.9.0] - 2027-01-01
 

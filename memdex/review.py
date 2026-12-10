@@ -91,7 +91,7 @@ def submit(session, question, files, task_id, request_key="", provider="claude",
         raise ValueError("task_id must be a positive integer")
     task = session.store.db.execute("SELECT status FROM tasks WHERE project=? AND id=?",
                                     (session.project.key, task_id)).fetchone()
-    if task is None or task["status"] in ("verified", "self_verified"):
+    if task is None or task["status"] in ("verified", "self_verified", "dropped"):
         raise ValueError("review needs an open task in the current project")
     payload = snapshot(session.project, question, files, task_id)
     # Preserve the original Claude fingerprint so old receipts remain recoverable after upgrade.

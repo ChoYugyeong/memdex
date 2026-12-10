@@ -20,7 +20,7 @@ from unittest import mock
 from memdex import maintenance, multisync, profile, team
 from memdex import project as projects
 from memdex.cli import main
-from memdex.store import Store
+from memdex.store import SCHEMA_VERSION, Store
 
 
 class Machine:
@@ -171,7 +171,7 @@ class Upgrade(Base):
         self.desk.store.close()
         self.desk.store = Store(self.desk.db)
         db = self.desk.store.db
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 19)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         for table in ("tasks", "task_events", "messages"):
             self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE uid IS NULL").fetchone()[0], 0)
         self.both()
@@ -241,6 +241,25 @@ class Tasks(Base):
         self.assertEqual([e["action"] for e in self.lap.store.task_events(self.lp, step)],
                          [e["action"] for e in self.desk.store.task_events(self.dp, step)])
 
+    def test_a_dropped_task_is_dropped_on_the_other_machine_with_who_and_why(self):
+        goal = self.desk.store.create_task(self.dp, "claude", "Wire the old API", "Calls succeed")
+        step = self.desk.store.create_task(self.dp, "claude", "Get a key", "Key works", parent_id=goal)
+        self.both()
+        self.lap.store.task_action(self.lp, "gpt", goal, "drop", detail="the vendor closed the API")
+        _, back = self.both()
+        self.assertEqual(back["imported"]["updated"], 2)
+        rows = {r["id"]: r for r in self.desk.store.task_rows(self.dp)}
+        self.assertEqual((rows[goal]["status"], rows[goal]["dropper"], rows[goal]["drop_reason"]),
+                         ("dropped", "gpt", "the vendor closed the API"))
+        self.assertEqual(rows[step]["status"], "dropped")
+        self.assertEqual([e["action"] for e in self.desk.store.task_events(self.dp, step)][-1], "auto_dropped")
+        # and reopening it here travels back the same way
+        time.sleep(0.02)
+        self.desk.store.task_action(self.dp, "claude", goal, "reopen", detail="a new vendor offers the same API")
+        self.both()
+        row = {r["id"]: r for r in self.lap.store.task_rows(self.lp)}[goal]
+        self.assertEqual((row["status"], row["drop_reason"], row["dropper"]), ("todo", "", ""))
+
     def test_work_done_on_the_other_machine_comes_back(self):
         task = self.desk.store.create_task(self.dp, "claude", "Fix parser", "Tests pass")
         self.both()
@@ -275,7 +294,7 @@ class Tasks(Base):
         self.desk.sync(self.shared)
         path = next(Path(self.shared).rglob("tasks/*.json"))
         data = json.loads(path.read_text(encoding="utf-8"))
-        path.write_text(json.dumps(dict(data, status="dropped")), encoding="utf-8")
+        path.write_text(json.dumps(dict(data, status="archived")), encoding="utf-8")
         self.assertEqual(self.lap.sync(self.shared)["imported"]["tasks"], 0)
         self.assertEqual(self.lap.store.task_rows(self.lp), [])
 

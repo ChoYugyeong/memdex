@@ -24,6 +24,7 @@ const words = {
   expand:["Expand","펼치기"], collapse:["Collapse","접기"], local:["Local workspace","로컬 작업 공간"],
   todo:["To do","할 일"], in_progress:["In progress","진행 중"], blocked:["Blocked","차단됨"],
   reported:["Reported","결과 보고"], verified:["Verified","검증 완료"], self_verified:["Self-verified","자체 검증"],
+  dropped:["Dropped","폐기"], dropReason:["Dropped, not done","하지 않고 닫음"],
   stepReport:["Reported","보고"], stepSelf:["Self-check","자기 확인"], stepPeer:["Peer check","교차 확인"],
   stepWaiting:["waiting","대기"], stepBy:["by","확인자"], seat:["Seat","자리"], history:["History","이력"],
   handover:["handed to","넘김"], unassigned:["no owner","담당 없음"],
@@ -32,6 +33,7 @@ const words = {
     "최근 10분 안에 보인 세션 / 잠긴 파일 / 차단된 작업 / 보고됐지만 아직 확인되지 않은 작업"],
   ev_created:["created","등록"], ev_start:["started","시작"], ev_block:["blocked","차단"], ev_report:["reported","보고"],
   ev_verify:["checked","확인"], ev_reopen:["reopened","다시 열림"], ev_assign:["assigned","배정"],
+  ev_drop:["dropped","폐기"], ev_auto_dropped:["dropped (goal dropped)","폐기(상위 작업 폐기)"],
   ev_auto_started:["started (child began)","시작(하위 작업 시작)"], ev_auto_reopened:["reopened (child reopened)","다시 열림(하위 작업)"]
 };
 if (window.memdexStudio) Object.assign(words, {
@@ -140,7 +142,7 @@ function seatChip(seat, full) {
   chip.title = [t("team")+" · "+seat.role, seat.agent, seat.model || t("seatDefault"), seat.does].filter(Boolean).join(" · ");
   return chip;
 }
-const stateMarks = {todo:"○", in_progress:"◐", blocked:"✕", reported:"△", self_verified:"✓", verified:"✓✓"};
+const stateMarks = {todo:"○", in_progress:"◐", blocked:"✕", reported:"△", self_verified:"✓", verified:"✓✓", dropped:"⊘"};
 function stateMark(status) {
   const mark = node("span","task-state",stateMarks[status] || "○");
   mark.dataset.status = status;
@@ -164,13 +166,18 @@ function taskCard(task) {
     if (done && evidence) li.append(node("p","task-evidence",evidence));
     steps.append(li);
   };
-  const reportedDone = ["reported","self_verified","verified"].includes(task.status);
-  step(t("stepReport"), reportedDone, task.reporter, task.reported_at, task.report_evidence);
+  // A dropped task waits for no check: show the report it had, if any, and none of the "waiting" steps.
+  const isDropped = task.status === "dropped";
+  const reportedDone = ["reported","self_verified","verified"].includes(task.status) || (isDropped && !!task.reported_at);
+  if (!isDropped || reportedDone) step(t("stepReport"), reportedDone, task.reporter, task.reported_at, task.report_evidence);
   const self = task.status === "self_verified", peer = task.status === "verified";
-  step(t("stepSelf"), self, task.verifier, task.verified_at, self ? task.verification_evidence : "");
-  step(t("stepPeer"), peer, task.verifier, task.verified_at, peer ? task.verification_evidence : "");
-  card.append(steps);
-  for (const [label, value] of [[t("blocker"), task.blocker], [t("criterion"), task.criterion]]) {
+  if (!isDropped) {
+    step(t("stepSelf"), self, task.verifier, task.verified_at, self ? task.verification_evidence : "");
+    step(t("stepPeer"), peer, task.verifier, task.verified_at, peer ? task.verification_evidence : "");
+  }
+  if (steps.children.length) card.append(steps);
+  const dropped = isDropped && [task.dropper, task.drop_reason].filter(Boolean).join(" · ");
+  for (const [label, value] of [[t("dropReason"), dropped], [t("blocker"), task.blocker], [t("criterion"), task.criterion]]) {
     if (!value) continue;
     const row = node("p","task-fact"); row.append(node("strong","",label+" · "), value); card.append(row);
   }

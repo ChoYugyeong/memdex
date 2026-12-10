@@ -69,7 +69,7 @@ def _notes(db, key, ids):
 def candidates(db, rows, key, now=None):
     now = time.time() if now is None else now
     prefs = _prefs(db)
-    protected = {r[0] for r in db.execute("SELECT DISTINCT project FROM tasks WHERE status NOT IN ('verified','self_verified')")}
+    protected = {r[0] for r in db.execute("SELECT DISTINCT project FROM tasks WHERE status NOT IN ('verified','self_verified','dropped')")}
     protected.update(r[0] for r in db.execute("SELECT project FROM sessions WHERE last_seen_at>?", (now-600,)))
     protected.update(r[0] for r in db.execute("SELECT project FROM claims WHERE expires_at>?", (now,)))
     pinned = set(prefs["pinned"])
@@ -139,7 +139,7 @@ def candidates(db, rows, key, now=None):
             {"op":"notes", "ids":sorted(n["id"] for n in redundant), "keep":keeper["id"]},
             {"notes":_hash(sorted(same,key=lambda n:n["id"]))})
     for task in db.execute("SELECT id,title,status,updated_at FROM tasks WHERE project=? "
-                           "AND status NOT IN ('verified','self_verified') AND updated_at<? ORDER BY updated_at LIMIT 12",
+                           "AND status NOT IN ('verified','self_verified','dropped') AND updated_at<? ORDER BY updated_at LIMIT 12",
                            (key, now-14*DAY)):
         add("task", f"#{task['id']} {task['title']}",
             f"{int((now-task['updated_at'])/DAY)}일 동안 갱신되지 않은 {task['status']} 작업입니다. 계속할지 검토하세요.", [],

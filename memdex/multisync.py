@@ -47,9 +47,11 @@ from .store import SCHEMA_VERSION, Store
 
 FORMAT = 2
 AUTO_EVERY = 600.0
-TASK_STATES = ("todo", "in_progress", "blocked", "reported", "self_verified", "verified")
+# A machine on a memdex older than schema v20 does not know `dropped`: it counts such a task as invalid and
+# leaves its own copy as it was, so the rest of the sync goes on. It shows dropped once that machine updates.
+TASK_STATES = ("todo", "in_progress", "blocked", "reported", "self_verified", "verified", "dropped")
 TASK_TEXT = (("owner", 120), ("blocker", 4000), ("report_evidence", 8000), ("verification_evidence", 8000),
-             ("reporter", 120), ("verifier", 120))
+             ("reporter", 120), ("verifier", 120), ("drop_reason", 4000), ("dropper", 120))
 KINDS = ("notes", "tasks", "messages")
 # Credentials with a shape of their own. A record that carries one stays on this machine and is named in
 # the report: the folder may be carried by something that keeps history.
@@ -328,7 +330,8 @@ def _name(uid: str) -> str:
 def task_payload(db, row, name: str) -> dict[str, Any]:
     payload = {field: row[field] for field in (
         "uid", "title", "criterion", "owner", "status", "blocker", "report_evidence", "verification_evidence",
-        "reporter", "verifier", "created_by", "created_at", "updated_at", "reported_at", "verified_at")}
+        "reporter", "verifier", "created_by", "created_at", "updated_at", "reported_at", "verified_at",
+        "drop_reason", "dropper")}
     payload["id"] = row["id"]
     if row["parent_id"]:
         parent = db.execute("SELECT uid FROM tasks WHERE id=? AND project=?",

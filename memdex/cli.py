@@ -607,15 +607,48 @@ def _task_stale(args) -> int:
             under = sum(leaf is not root for leaf in goal["open"])
             print(f"#{root['id']} [{root['status']}] {int((now - goal['touched']) // 86400)}d{owner} · "
                   f"{' '.join(str(root['title']).split())[:120]}" + (f"  (+{under} open under it)" if under else ""))
-        print("nothing is closed automatically. Finish one, `memdex task block ID --reason \"...\"`, or "
-              "`memdex task assign ID --owner NAME`; the brief names these in one line instead of listing them.")
+        print("nothing is closed automatically. Finish one, hand it on with `memdex task assign ID --owner NAME`, "
+              "or close what is no longer needed with `memdex task drop ID --reason \"...\"` "
+              "(several at once: drop 28,57,84). Dropped is recorded as not done, and `reopen` brings it back.")
     return 0
+
+
+def _task_drop_many(args) -> int:
+    """`memdex task drop 28,57,84 --reason "..."`: one reason for several tasks, as after reading the stale list.
+
+    Each task is its own change. One that cannot be dropped (checked, already dropped, unknown) is named
+    and left alone, the others still go, and the exit code says whether all of them did.
+    """
+    ids: list[int] = []
+    for part in str(args.id).split(","):
+        part = part.strip().lstrip("#")
+        if not part.isdigit():
+            print(f"task unchanged: '{args.id}' is not a list of task ids (write 28,57,84)", file=sys.stderr)
+            return 2
+        if int(part) not in ids:
+            ids.append(int(part))
+    if not args.reason.strip():
+        print("task unchanged: dropping a task requires the reason it is no longer needed", file=sys.stderr)
+        return 1
+    session, failed = _session(args), 0
+    with closing(session.store):
+        for task_id in ids:
+            try:
+                print(session.tasks("drop", task_id, reason=args.reason).splitlines()[0])
+            except ValueError as exc:
+                failed += 1
+                print(f"task unchanged: {exc}", file=sys.stderr)
+    if failed:
+        print(f"{len(ids) - failed} of {len(ids)} dropped.", file=sys.stderr)
+    return 1 if failed else 0
 
 
 def cmd_task(args) -> int:
     if args.action == "stale":
         return _task_stale(args)
     title, task_id = args.title, args.id
+    if args.action == "drop" and task_id is not None and "," in str(task_id):
+        return _task_drop_many(args)
     if task_id is not None:
         if args.action == "create" and not title and not str(task_id).lstrip("#").isdigit():
             title, task_id = task_id, None  # `memdex task create "Ship it"` reads the way people type it
@@ -1473,7 +1506,7 @@ def cmd_stats(args) -> int:
     }
     tasks_total = q("SELECT count(*) FROM tasks")
     tasks_verified = q("SELECT count(*) FROM tasks WHERE status='verified'")
-    tasks_open = q("SELECT count(*) FROM tasks WHERE status NOT IN ('verified', 'self_verified')")
+    tasks_open = q("SELECT count(*) FROM tasks WHERE status NOT IN ('verified', 'self_verified', 'dropped')")
     print(f"coordination: {projects_seen} project(s)  {len(agents_seen)} agent family(ies)"
           f"{' (' + ', '.join(sorted(agents_seen)[:6]) + ')' if agents_seen else ''}  "
           f"tasks {tasks_total} ({tasks_open} open, {tasks_verified} peer-verified)")
@@ -1801,8 +1834,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp = add("task", cmd_task, "plan and track work with blockers and evidence-backed completion")
     sp.add_argument("action", nargs="?", default="list",
                     choices=["list", "create", "status", "history", "start", "block", "report", "verify", "reopen", "assign",
-                             "stale"])
-    sp.add_argument("id", nargs="?", help="task id for status/history/transitions; create: the title")
+                             "drop", "stale"])
+    sp.add_argument("id", nargs="?", help="task id for status/history/transitions; create: the title; "
+                                          "drop: also several ids, 28,57,84")
     sp.add_argument("--days", type=float, default=None, help="stale: untouched for this many days (default 14)")
     sp.add_argument("--all", dest="everywhere", action="store_true", help="stale: count them in every project")
     sp.add_argument("--title", default="", help="create: short task title")
@@ -1810,7 +1844,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--parent", type=int, default=None, help="create: parent task id")
     sp.add_argument("--owner", default="", help="create/assign: agent name")
     sp.add_argument("--evidence", default="", help="report/verify: observed evidence or review note")
-    sp.add_argument("--reason", default="", help="block/reopen: concrete reason")
+    sp.add_argument("--reason", default="", help="block/reopen/drop: concrete reason")
     sp.add_argument("--limit", type=int, default=20, help="list: tasks per page (1–30)")
     sp.add_argument("--offset", type=int, default=0, help="list: first task index, for the next page")
     sp = add("review", cmd_review, "ask an AI to review explicit project files and reply to this chat")
