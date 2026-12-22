@@ -65,7 +65,7 @@ class Studio:
         self.project = None
         self.live = False
         self.token = ""
-        self.chats = LocalChats(memdex_db=db)
+        self.chats = LocalChats(memdex_db=db, cache=Path(db).with_name("studio-chats.json"))
 
     def select(self, project, live):
         self.project, self.live = project, live
@@ -108,7 +108,10 @@ class Studio:
             if folder:
                 return self.dispatch("folder", {"folder": folder})
             rows = self.groups()
-            return self.open_group(rows[0]["key"]) if rows else self.select(None, False)
+            # With no folder remembered, open the project last worked in, not a chat app's one-off scratch
+            # folder that happens to be newer.
+            kept = [r for r in rows if (r.get("meta") or {}).get("category") != "temp"] or rows
+            return self.open_group(kept[0]["key"]) if kept else self.select(None, False)
         if method == "folder":
             if not Path(args["folder"]).is_dir():
                 raise ValueError("Project folder is unavailable.")

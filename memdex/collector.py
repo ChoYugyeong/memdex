@@ -109,11 +109,7 @@ def status(path, project, query=""):
             run.update(state="interrupted", error="수집이 중단됐어요. 다시 실행하면 저장된 지점부터 이어집니다.")
         if "notes" not in tables:
             return dict(empty, settings=cfg, run=run)
-        term = str(query).strip()[:200].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        notes = [dict(r) for r in db.execute(
-            "SELECT id,kind,title,body,author,created_at FROM notes WHERE project=? AND archived=0 "
-            "AND superseded_by IS NULL AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') "
-            "ORDER BY created_at DESC LIMIT 60", (project.key, "%"+term+"%", "%"+term+"%"))]
+        notes = _find_notes(db, project, str(query).strip()[:200])
         count = db.execute("SELECT COUNT(*) FROM notes WHERE project=? AND archived=0 AND superseded_by IS NULL",
                            (project.key,)).fetchone()[0]
         collected = [n["id"] for n in notes if n["author"] == "local-collector"]
@@ -126,6 +122,32 @@ def status(path, project, query=""):
             note["collected"] = note["author"] == "local-collector"
             note["source"] = sources.get(note["id"])
         return {"settings": cfg, "run": run, "notes": notes, "total": count}
+
+
+def _find_notes(db, project, query, limit=60):
+    """The memory panel's list: the newest notes, or for a search the best matches first.
+
+    A search used to be one LIKE on the whole text typed, so two words found only notes holding them side
+    by side ("VLAN 3009" yes, "3009 VLAN" no). Each word is now its own term: notes holding all of them,
+    or failing that any of them, ranked as the store ranks short words.
+    """
+    from .store import _like_escape, _rank_like
+    base = ("SELECT id,kind,title,body,author,created_at,title||char(10)||body AS text FROM notes "
+            "WHERE project=? AND archived=0 AND superseded_by IS NULL")
+    terms = list(dict.fromkeys(query.split()))[:8]
+    if not terms:
+        rows = db.execute(base + " ORDER BY created_at DESC LIMIT ?", (project.key, limit)).fetchall()
+    else:
+        held = "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
+        args = [value for t in terms for value in ("%" + _like_escape(t) + "%",) * 2]
+        rows = []
+        for joiner in (" AND ", " OR "):
+            rows = db.execute(base + " AND (" + joiner.join(held for _ in terms) + ") ORDER BY created_at DESC "
+                              "LIMIT 400", (project.key, *args)).fetchall()
+            if rows:
+                break
+        rows = _rank_like(rows, terms, limit)
+    return [{k: r[k] for k in ("id", "kind", "title", "body", "author", "created_at")} for r in rows]
 
 
 def redact(text):

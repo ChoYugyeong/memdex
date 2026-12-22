@@ -5,7 +5,46 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **The brief names the other open threads.** A folder used for several pieces of work at once (a shared
+  scratch project, a monorepo) has several open loops, and the brief showed only the newest handoff. On the
+  author's machine one shared folder held 42 live handoffs about five unrelated jobs, and a session that
+  came back to one of them was told to "do first" something from another. Besides the newest handoff the
+  brief now lists up to three others from the last 7 days, one per thread, each with its Next line:
+  `#136 (23h ago) handout moved to Figma … → convert the shape layers`. Titles that open alike are one
+  thread and only its newest handoff is listed; automatic drafts are left out. The line is trimmed like
+  other context when the budget is tight and is absent from a task brief. `MEMDEX_THREAD_DAYS` sets the
+  days, `0` turns it off.
+- **Automatic snapshots.** `memdex doctor` reported "backup: never" on a database every agent on the machine
+  had written to for a week. A session-start hook now starts `memdex backup --auto` in the background when
+  the newest snapshot is older than a day (the hook does not wait for it), and the newest three automatic
+  snapshots (`memdex-auto-*.db`) are kept. A snapshot made by hand or before `relocate --apply` is never
+  removed. A database gets its first one a day after its first session. `MEMDEX_AUTO_BACKUP` sets the days
+  (`0` turns it off), `MEMDEX_BACKUP_KEEP` the number kept; `memdex backup --auto` runs the same rule from
+  a scheduler.
+
 ### Changed
+- **Search ranks short words, and a title counts.** Words under three characters are below the trigram
+  index and go through `LIKE`, which has no rank: a query of Korean nouns (`원룸 시트`, `행거 높이`) came back
+  in the order of note ids read as text. Those matches are now scored the way BM25 scores tokens (rarity
+  times a saturating count, more for the first line, rows holding more of the query first, newer on a tie;
+  Robertson & Walker 1994). A note whose title, or a file whose path, holds every word of the query also
+  gets one more list in the rank fusion: the index is one column, so a word in a title used to weigh the
+  same as one deep in a body (field weighting as in BM25F, Robertson, Zaragoza & Taylor 2004). A single
+  Latin letter is no longer a search term; `a` matched every row. Measured on the author's 107 live
+  handoffs, searching each by words of its title: mean reciprocal rank 0.82 to 0.90 in one project and
+  0.67 to 0.84 in the other, with queries from body words unchanged; `memdex eval`'s natural-language set
+  went from Recall@5 64% / MRR 0.57 to 73% / 0.61.
+- **Studio's memory search takes words in any order.** The memory panel matched the whole text typed as one
+  phrase, so `필터 VLAN` found nothing in a note titled `VLAN 3009 필터`. Each word is a term now: notes
+  holding all of them, or failing that any of them, best match first.
+- **Studio opens faster with many chats on disk.** The working folder and title read from each Codex, Claude,
+  Antigravity and Gemini transcript are kept in `studio-chats.json` beside the database; a transcript whose
+  size and time are unchanged is not opened again. With 682 transcripts the first project list took 11 s
+  from a cold disk and 2.2 s warm; with the file it takes 1.5 s.
+- **A chat app's scratch folders are temporary projects.** Folders named `scratch-2026-12-15-379b46` (one
+  per chat started without a project) were listed as active projects: 32 of 49 on the author's machine. They
+  are under Temp & Archive now, and Studio no longer opens one at start when no folder is remembered.
 - **Studio's chat list shows about twice as many chats.** A row is one title line with a short date on the
   right and one line of who answered and how the answer starts, under day headings (Today, Yesterday, Last
   7 days, Last 30 days, Older). The bars above the content are lower when a mouse is in use and keep their
@@ -24,6 +63,32 @@ All notable changes to memdex are listed here. The format follows
   context and `tasks(action=list)` are unchanged.
 
 ### Fixed
+- **Opening the database no longer waits for the write lock.** Every open ran two repair `UPDATE`s that
+  matched no row and still took the lock, so a brief, a hook or a new MCP server waited behind whichever
+  process was writing and failed with `database is locked` after ten seconds. It now looks first and
+  writes only when there is a row to repair: with another process mid-write, an open takes milliseconds.
+- **A skills scan no longer holds the write lock while it reads files.** The walk over every agent's
+  skill folders ran inside the write transaction, which began at the first changed skill; after a skill
+  pack was installed, the other sessions on the machine got `database is locked` for the rest of the walk.
+  The scan now reads and hashes first and writes once at the end. A skill whose folder was renamed also
+  stays in the registry instead of disappearing until the next scan.
+- **A busy database is one line, not a traceback.** A command that still meets a lock prints
+  `memdex: the database is busy …` and exits 75; a hook answers 0 so a session start, an edit or a commit
+  is not failed by it, and session-start tells the agent to call `project_brief`.
+- **"skills for what's next" no longer fires on ordinary words.** The handoff's Next line was passed to the
+  matcher as a file path, so every word in it counted like a file name: one common word in a skill's
+  description (`사용자가`, `the`, `user`) recommended that skill at every session start. A sentence's words
+  now count only when few skills use them, and a skill reached through them needs one in its name or two
+  of them. A skill that nothing matched is no longer listed when no embedding backend is set.
+- **One program under two names is one agent.** A Claude Code hook runs as the name it was installed with
+  (`claude`) while its MCP client calls itself `claude-code`. A handoff the session wrote through MCP was
+  therefore not seen at session end, and an automatic draft saying "ended without a handoff" replaced it as
+  the newest handoff; the pre-edit hook also treated the session's own exclusive claim as another agent's
+  lock. The known names of Claude, Codex, Gemini, Antigravity and DeepSeek clients are now matched as one
+  family, in one checkout.
+- **An automatic draft is titled by the request, not by its attachments.** A message that began with
+  attached files (`@"C:\…\spec.xlsx" @plan.md do X`) gave the title `auto: @"C:\Users\…`; the leading
+  attachments are dropped and the sentence is kept.
 - **A stopped Ollama no longer slows every call.** With `MEMDEX_EMBED` set and the server not running, each
   brief and search waited out its own failed connection: about 3.7 s for a brief that takes 0.6 s, measured
   on Windows. A failure now pauses embedding for five minutes (`MEMDEX_EMBED_RETRY`) in every memdex process

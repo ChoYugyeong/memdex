@@ -79,6 +79,8 @@ def _text_of(content: Any) -> str:
 
 
 _WRAPPER = re.compile(r"\A\s*<([A-Za-z][\w:-]*)(?:\s[^>]*)?>.*?</\1>\s*", re.S)
+_ATTACHED = re.compile(r'\A(?:\s*@(?:"[^"\n]*"|\S+))+\s*')
+_PASTE_TAG = re.compile(r"</?pasted_content\b[^>]*>")
 _NOT_A_REQUEST = ("<", "[Request interrupted", "Caveat:", "Another Claude session sent a message")
 
 
@@ -94,7 +96,12 @@ def _prompt_text(text: str) -> str:
             break
         text = trimmed
     text = text.strip()
-    return "" if not text or text.startswith(_NOT_A_REQUEST) else text
+    if not text or text.startswith(_NOT_A_REQUEST):
+        return ""
+    # Files a person attached come before what they asked (@"C:\…\spec.xlsx" @notes.md do X). A draft is
+    # titled by its first 80 characters, which were then two paths and no request.
+    said = _PASTE_TAG.sub(" ", _ATTACHED.sub("", text)).strip()
+    return said or text
 
 
 def _lines(path: str):
@@ -307,24 +314,49 @@ def _git_state(project: Project, since: float) -> tuple[list[str], list[str]]:
     return dirty, [c for c in log.splitlines() if c.strip()]
 
 
+# One program, several names: a host's hook is installed with the name a person chose (`--agent claude`)
+# while its MCP client introduces itself with its own (`claude-code`), so the same session writes a handoff
+# under one name and ends under the other. Each line is one family; the first name is how it is reported.
+_KIN = (("claude", "claude-code", "claude-ai", "claude-desktop"),
+        ("codex", "codex-cli", "codex-mcp-client"),
+        ("gemini", "gemini-cli", "gemini-cli-mcp-client"),
+        ("antigravity", "antigravity-client"),
+        ("deepseek", "dsh", "dsh-mcp-client"))
+
+
+def _kin(agent: str) -> tuple:
+    """Every name the agent's program goes by, its usual one first."""
+    base = agent.split("@", 1)[0]
+    return next((names for names in _KIN if base.lower() in names), (base,))
+
+
 def _family(agent: str) -> str:
-    return agent.split("@", 1)[0]
+    return _kin(agent)[0]
 
 
-def _same_agent(column: str = "author") -> str:
-    """SQL for "written by this agent, from any checkout": claude, claude@repo, claude@repo-worktree."""
-    return f"({column}=? OR {column} LIKE ? ESCAPE '\\')"
+def same_program(a: str, b: str) -> bool:
+    """Whether two agent ids are one program in one checkout under two of its names
+    (claude@repo from its hook, claude-code@repo from its MCP client)."""
+    if a == b:
+        return True
+    (base_a, _, at_a), (base_b, _, at_b) = a.partition("@"), b.partition("@")
+    return at_a == at_b and base_a.lower() != base_b.lower() and _kin(a) == _kin(b) and len(_kin(a)) > 1
 
 
-def _agent_args(agent: str) -> tuple[str, str]:
-    family = _family(agent)
-    return family, family.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "@%"
+def _same_agent(agent: str, column: str = "author") -> tuple:
+    """(SQL, args) for "written by this agent, from any checkout": claude, claude@repo, claude-code@repo."""
+    parts, args = [], []
+    for name in _kin(agent):
+        parts.append(f"{column}=? OR {column} LIKE ? ESCAPE '\\'")
+        args += [name, name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "@%"]
+    return "(" + " OR ".join(parts) + ")", args
 
 
 def _latest_handoff(store: Store, project: Project, agent: str, drafts: Optional[bool] = None, tag: str = ""):
     """This agent's newest live handoff in the project; `drafts` narrows to automatic ones (True, and to the
     session `tag` when given) or to the ones it wrote itself (False)."""
-    where, args = "", [project.key, *_agent_args(agent)]
+    same, who = _same_agent(agent)
+    where, args = "", [project.key, *who]
     if drafts is True:
         where = " AND title LIKE ?"
         args.append(AUTO_PREFIX + "%")
@@ -336,7 +368,7 @@ def _latest_handoff(store: Store, project: Project, agent: str, drafts: Optional
         args.append(AUTO_PREFIX + "%")
     return store.db.execute(
         "SELECT id, title, body, created_at, author FROM notes WHERE project=? AND kind='handoff' AND "
-        f"{_same_agent()} AND archived=0 AND superseded_by IS NULL{where} ORDER BY id DESC LIMIT 1",
+        f"{same} AND archived=0 AND superseded_by IS NULL{where} ORDER BY id DESC LIMIT 1",
         args).fetchone()
 
 
@@ -369,12 +401,14 @@ def _draft(store: Store, project: Project, agent: str, seen: dict[str, Any], fil
     family = _family(agent)
     claimed = [c["path"] for c in store.active_claims(project)
                if c["path"] and (c["agent"] == agent or _family(c["agent"]) == family)]
-    tasks = [t for t in store.task_rows(project) if t["owner"] in (agent, family) and t["status"] in OPEN_STATES]
+    tasks = [t for t in store.task_rows(project)
+             if (t["owner"] == agent or t["owner"] in _kin(agent)) and t["status"] in OPEN_STATES]
     tasks.sort(key=lambda t: OPEN_STATES.index(t["status"]))
+    same, who = _same_agent(agent)
     notes = store.db.execute(
-        f"SELECT id, kind, title FROM notes WHERE project=? AND {_same_agent()} AND archived=0 "
+        f"SELECT id, kind, title FROM notes WHERE project=? AND {same} AND archived=0 "
         "AND created_at>? AND kind IN ('decision','pitfall') ORDER BY id",
-        (project.key, *_agent_args(agent), start)).fetchall()
+        (project.key, *who, start)).fetchall()
 
     # A session that only read and answered leaves nothing to resume; a draft would be noise in the brief.
     if not primary or own is not None:

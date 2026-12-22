@@ -951,7 +951,11 @@ def hook_pre_edit(session, args, payload: dict) -> int:
     if os.environ.get("MEMDEX_ALLOW_LOCK"):
         print("memdex: MEMDEX_ALLOW_LOCK is set, locks ignored for this edit", file=sys.stderr)
         return 0
-    others = [c for c in session.store.active_claims(session.project) if c["agent"] != session.agent]
+    # The hook runs under the name it was installed with and the same program's MCP client may have
+    # claimed the file under its own: that lock is this session's, not another agent's.
+    from .autohandoff import same_program
+    others = [c for c in session.store.active_claims(session.project)
+              if not same_program(c["agent"], session.agent)]
     locked = [c for c in others if c["exclusive"] and _overlaps(c["path"], rel)]
     advisory = [c for c in others if not c["exclusive"] and _overlaps(c["path"], rel)]
     if locked:
@@ -966,7 +970,7 @@ def hook_pre_edit(session, args, payload: dict) -> int:
     # computed from a stale read would overwrite whatever moved underneath it. Refuse, and say how to
     # prove the re-read (`claim --refresh`), rather than write blind.
     for c in session.store.active_claims(session.project):
-        if c["agent"] != session.agent or not c["exclusive"] or not c["sha"]:
+        if not same_program(c["agent"], session.agent) or not c["exclusive"] or not c["sha"]:
             continue
         if not _overlaps(c["path"], rel):
             continue
@@ -1057,6 +1061,35 @@ def hook_session_end(session, payload: dict) -> int:
     return 0
 
 
+def _spawn_backup(path: str) -> None:
+    import subprocess
+    env = os.environ.copy()
+    # The child must import this code even when memdex runs from a checkout rather than an install.
+    env["PYTHONPATH"] = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.pathsep
+                         + env.get("PYTHONPATH", ""))
+    subprocess.Popen([sys.executable, "-m", "memdex", "--db", os.path.abspath(path), "backup", "--auto"],
+                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=os.name != "nt",
+                     creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)))
+
+
+def _start_auto_backup(path: str) -> bool:
+    """Start the periodic snapshot in its own process when one is due; the hook does not wait for it.
+
+    A session start is the one moment every agent passes through, and nobody should wait seconds for a
+    copy there: the check is a directory listing, the copy runs detached. Never raises.
+    """
+    from .database import auto_backup_settings, backup_due
+    try:
+        if not backup_due(path, None, auto_backup_settings()[0]):
+            return False
+        _spawn_backup(path)
+        return True
+    except Exception:  # noqa: BLE001 - the hook's job is the brief; a snapshot that could not start is not its failure
+        return False
+
+
 def cmd_hook(args) -> int:
     """Hook entry points. session-start prints the brief, which Claude Code adds to context."""
     payload = _hook_payload() if args.event in ("session-start", "pre-edit", "session-end") else {}
@@ -1070,6 +1103,7 @@ def cmd_hook(args) -> int:
     if args.event == "session-start":
         print(render_brief(s.store, s.project, s.agent, max_chars=args.max_chars))
         print("(memdex MCP tools: file_summary before reading files, remember/handoff to save.)")
+        _start_auto_backup(s.store.path)
         return 0
     if args.event == "pre-edit":
         return hook_pre_edit(s, args, payload)
@@ -1268,9 +1302,19 @@ def cmd_bench(args) -> int:
 
 def cmd_backup(args) -> int:
     """A verified, consistent offline snapshot; no Store initialization of the source."""
-    from .database import backup_database
+    from .database import auto_backup, auto_backup_settings, backup_database
     try:
-        result = backup_database(args.db or default_path(), args.to or None)
+        if getattr(args, "auto", False):
+            days, keep = auto_backup_settings()
+            result = auto_backup(args.db or default_path(), args.to or None)
+            if result is None:
+                print("backup: nothing due" + (f" (one every {days:g} day(s), newest {keep} kept)." if days
+                                               else " (automatic snapshots are off: MEMDEX_AUTO_BACKUP=0)."))
+                return 0
+            if result["removed"]:
+                print(f"backup: removed {sum(1 for r in result['removed'] if r.endswith('.db'))} older automatic snapshot(s).")
+        else:
+            result = backup_database(args.db or default_path(), args.to or None)
     except (sqlite3.Error, OSError, ValueError) as e:
         print(f"backup failed: {e}")
         return 2
@@ -1625,6 +1669,33 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--json", action="store_true", help="machine-readable output")
     sp = add("backup", cmd_backup, "create and verify an offline database snapshot for recovery")
     sp.add_argument("--to", default="", help="directory for the snapshot (default: ~/.memdex/backups)")
+    sp.add_argument("--auto", action="store_true",
+                    help="only when the newest snapshot is older than MEMDEX_AUTO_BACKUP days (default 1); "
+                         "then keep the newest MEMDEX_BACKUP_KEEP automatic ones (default 3)")
 
     args = p.parse_args(argv)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except sqlite3.OperationalError as e:
+        if "locked" not in str(e) and "busy" not in str(e):
+            raise
+        return _busy(args)
+
+
+def _busy(args) -> int:
+    """Another memdex process held the write lock past the wait. Say so in one line instead of a traceback.
+
+    A hook must not fail the session it runs in: session-start tells the agent on stdout (the text it
+    reads), the other events answer 0 so an edit or a commit is not blocked by a lock check that could
+    not run. A plain command exits 75 (EX_TEMPFAIL): nothing was saved, running it again is safe.
+    """
+    text = ("memdex: the database is busy (another memdex process is writing); nothing was read or saved. "
+            "Run the command again.")
+    if getattr(args, "cmd", "") == "hook":
+        if getattr(args, "event", "") == "session-start":
+            print(text + " The brief is missing from this session: call project_brief.")
+        else:
+            print(text, file=sys.stderr)
+        return 0
+    print(text, file=sys.stderr)
+    return 75

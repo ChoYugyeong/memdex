@@ -735,6 +735,9 @@ agents save real 2–6 line summaries.
 | `MEMDEX_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama endpoint. Unreachable → silent fallback to keyword search. |
 | `MEMDEX_EMBED_RETRY` | `300` | Seconds memdex leaves a model server alone after it fails to answer. The pause is shared by every memdex process on the database (a marker file beside it), so a stopped Ollama costs one failed connection every five minutes instead of about three seconds on every brief and search; `0` asks on every call. `memdex doctor` always checks live. |
 | `MEMDEX_TASK_STALE_DAYS` | `14` | An open goal nothing has touched for this many days (the goal or any task under it) is named in one closing line of the brief's work ledger instead of being listed, so the lines go to work that is moving. `memdex task stale` lists them; nothing is closed. `0` lists everything as before. |
+| `MEMDEX_THREAD_DAYS` | `7` | A folder used for several pieces of work has several open loops. Besides the newest handoff, the brief names up to three other handoffs from this many days, one per thread (titles that open alike are one thread), each with its Next line. `0` turns the line off. |
+| `MEMDEX_AUTO_BACKUP` | `1` | Days between automatic snapshots of the database. A session-start hook starts one in the background when the newest snapshot is older; `memdex backup --auto` does the same from a scheduler. `0` turns it off. |
+| `MEMDEX_BACKUP_KEEP` | `3` | How many automatic snapshots (`memdex-auto-*.db`) are kept. Snapshots you made with `memdex backup` are never removed. |
 | `MEMDEX_KENSAKU` | `kensaku-cli` on PATH | Path to Kensaku's CLI, or `off`. |
 
 **What is never read:** files that look like secrets (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`,

@@ -43,6 +43,8 @@ TEMP_PATH_PATTERNS = (
     re.compile(r"[\\/]default-workspace$", re.I),
     re.compile(r"[\\/]seed-test-", re.I),
     re.compile(r"[\\/]tmp[\\/]", re.I),
+    # A desktop agent app's folder for a chat that was given no project: one per chat, named by the day.
+    re.compile(r"[\\/]scratch-20\d\d-\d\d-\d\d-[0-9a-f]{4,}$", re.I),
 )
 
 _SUFFIX_RE = re.compile(

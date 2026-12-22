@@ -344,8 +344,13 @@ class Store:
         _retry(lambda: self.db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS messages_request_key "
             "ON messages(project,sender_route,request_key) WHERE request_key IS NOT NULL"))
-        self.db.execute("UPDATE notes SET archived_at=COALESCE(archived_at, updated_at, created_at) "
-                        "WHERE archived=1 AND archived_at IS NULL")
+        # Opening must not need the write lock when there is nothing to repair: an UPDATE that matches no
+        # row still takes it, so every open used to wait behind whichever process was writing and fail with
+        # "database is locked" after ten seconds. Look first (a read never waits in WAL), write only then.
+        if self.db.execute("SELECT 1 FROM notes WHERE archived=1 AND archived_at IS NULL LIMIT 1").fetchone():
+            _retry(lambda: self.db.execute(
+                "UPDATE notes SET archived_at=COALESCE(archived_at, updated_at, created_at) "
+                "WHERE archived=1 AND archived_at IS NULL"))
         _retry(self._backfill_note_ids)
         self.db.commit()
         if self.path != ":memory:" and os.name == "posix":
@@ -364,7 +369,8 @@ class Store:
         rows = self.db.execute("SELECT id FROM notes WHERE uid IS NULL OR uid=''").fetchall()
         for row in rows:
             self.db.execute("UPDATE notes SET uid=? WHERE id=?", (uuid.uuid4().hex, row["id"]))
-        self.db.execute("UPDATE notes SET updated_at=created_at WHERE updated_at IS NULL")
+        if self.db.execute("SELECT 1 FROM notes WHERE updated_at IS NULL LIMIT 1").fetchone():
+            self.db.execute("UPDATE notes SET updated_at=created_at WHERE updated_at IS NULL")
         self.db.commit()
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notes_uid ON notes(uid)")
 
@@ -1252,6 +1258,22 @@ class Store:
                 n = self.get_note(project, int(ref))
                 if n:
                     notes[ref] = n
+        # Fourth ranking, also over the candidates only: how much of the query a note's title or a file's
+        # path holds. The index is one column, so a word in a title weighed the same as one deep in a body
+        # and a note named after the query could rank under one that mentions it in passing. Field weight
+        # is what BM25F adds to BM25 (Robertson, Zaragoza & Taylor 2004); here it is one more list for the
+        # fusion. It re-orders what matched and adds nothing.
+        words = [w for w in dict.fromkeys(re.findall(r"\w+", query.lower())) if len(w) > 1]
+        if words:
+            covered = []
+            for (src, ref) in ranked:
+                head = (notes[ref]["title"] or "") if src == "note" and ref in notes else ref if src == "file" else ""
+                head = head.lower()
+                share = sum(1 for w in words if w in head) / len(words)
+                if share == 1.0:
+                    covered.append((-share, -ranked[(src, ref)], (src, ref)))
+            for rank, (_, _, key) in enumerate(sorted(covered)):
+                ranked[key] += 1 / (60 + rank)
         by_activation = sorted(notes, key=lambda ref: -activation(notes[ref], now))
         for rank, ref in enumerate(by_activation):
             if activation(notes[ref], now) >= COLD or notes[ref]["pinned"]:
@@ -1339,6 +1361,12 @@ class Store:
             return []
         long = [t for t in terms if len(t) >= 3 or not self.trigram]
         short = [t for t in terms if t not in long]
+        # One Latin letter or digit ("a", "I") is in every row as a substring: as a LIKE term it matched
+        # the whole index and filled the list with whatever came first. A single CJK character is a word.
+        solid = [t for t in short if not (len(t) == 1 and t.isascii())]
+        if long or solid:
+            short = solid
+            terms = [t for t in terms if t in long or t in short]
         base = ("SELECT m.src AS src, m.ref AS ref, snippet(fts, 0, '«', '»', '…', 40) AS snip "
                 "FROM fts JOIN fts_map m ON m.rid = fts.rowid WHERE m.scope IN (?, ?)")
         base_args: list[Any] = [project.key, project.root]
@@ -1375,15 +1403,15 @@ class Store:
                 # interleave results to keep a common long term from crowding them all out.
                 long_sql = base + " AND fts MATCH ? ORDER BY rank LIMIT ?"
                 long_args = [*base_args, " OR ".join(f'"{t}"' for t in long), limit]
-                short_sql = (base + " AND (" + " OR ".join("text LIKE ? ESCAPE '\\'" for _ in short)
-                             + ") ORDER BY m.src, m.ref LIMIT ?")
-                short_args = [*base_args, *("%" + _like_escape(t) + "%" for t in short), limit]
+                short_sql = (_LIKE_TEXT(base) + " AND (" + " OR ".join("text LIKE ? ESCAPE '\\'" for _ in short)
+                             + ") ORDER BY fts.rowid DESC LIMIT ?")
+                short_args = [*base_args, *("%" + _like_escape(t) + "%" for t in short), _LIKE_POOL]
                 try:
                     long_rows = self.db.execute(long_sql, long_args).fetchall()
                 except sqlite3.OperationalError:
                     long_rows = []
                 try:
-                    short_rows = self.db.execute(short_sql, short_args).fetchall()
+                    short_rows = _rank_like(self.db.execute(short_sql, short_args).fetchall(), short, limit)
                 except sqlite3.OperationalError:
                     short_rows = []
                 rows = []
@@ -1407,7 +1435,7 @@ class Store:
                     return [(r["src"], r["ref"], _short_snippet(r["snip"])) for r in rows]
                 continue
 
-            sql, args = base, list(base_args)
+            sql, args = (base if long else _LIKE_TEXT(base)), list(base_args)
             if long:
                 sql += " AND fts MATCH ?"
                 args.append(f" {op} ".join(f'"{t}"' for t in long))
@@ -1416,10 +1444,14 @@ class Store:
                 joiner = " AND " if op == "AND" else " OR "
                 sql += " AND (" + joiner.join("text LIKE ? ESCAPE '\\'" for _ in short) + ")"
                 args.extend("%" + _like_escape(t) + "%" for t in short)
-            sql += (" ORDER BY rank" if long else " ORDER BY m.src, m.ref") + " LIMIT ?"
-            args.append(limit)
+            # LIKE has no rank of its own. A query of short words only ("원룸 시트", "DB 락") used to come
+            # back in row order, which for notes is the order of their ids as text: newest pool, ranked here.
+            sql += (" ORDER BY rank" if long else " ORDER BY fts.rowid DESC") + " LIMIT ?"
+            args.append(limit if long else _LIKE_POOL)
             try:
                 rows = self.db.execute(sql, args).fetchall()
+                if not long:
+                    rows = _rank_like(rows, short, limit)
             except sqlite3.OperationalError:
                 rows = []
             if rows:
@@ -2333,6 +2365,42 @@ def _symbol_diff(old: dict[str, str], new: dict[str, str]) -> Optional[dict[str,
 
 def _top_dir(path: str) -> str:
     return path.split("/", 1)[0] + "/" if "/" in path else "."
+
+
+# How many LIKE matches are read before ranking: the newest ones, enough that the best is among them.
+_LIKE_POOL = 200
+
+
+def _LIKE_TEXT(base: str) -> str:
+    """The hit query with the row's text, for the matches SQLite cannot rank itself."""
+    return base.replace(" AS snip ", " AS snip, fts.text AS text ", 1)
+
+
+def _rank_like(rows: list, terms: list, limit: int) -> list:
+    """Order substring matches the way BM25 orders token matches, since FTS5 cannot rank them.
+
+    A row scores, per query term it holds, the term's rarity among the matches times a saturating count
+    (k1 = 1.2, Robertson & Walker 1994), and twice that when the term is in the first line: a note's
+    title, a file's path (field weights as in BM25F, Robertson, Zaragoza & Taylor 2004). Rows holding more
+    of the query's terms come first; the newer row wins a tie.
+    """
+    terms = [t.lower() for t in terms]
+    docs = [(row, (row["text"] or "").lower()) for row in rows]
+    total = len(docs) or 1
+    idf = {t: math.log(1 + total / (1 + sum(1 for _, text in docs if t in text))) for t in terms}
+    scored = []
+    for order, (row, text) in enumerate(docs):
+        head = text.split("\n", 1)[0][:300]
+        held = score = 0.0
+        for t in terms:
+            tf = text.count(t)
+            if not tf:
+                continue
+            held += 1
+            score += idf[t] * (tf / (tf + 1.2)) * (1.5 if t in head else 1.0)
+        scored.append((-held, -score, order, row))
+    scored.sort(key=lambda item: item[:3])
+    return [item[3] for item in scored[:limit]]
 
 
 def _like_escape(s: str) -> str:

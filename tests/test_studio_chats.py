@@ -131,6 +131,7 @@ class StudioChatsTests(unittest.TestCase):
     def test_native_only_project_and_token_on_standard_rpc(self):
         cid, _ = self.codex_file(self.a, [codex_turn("user","hello")])
         with patch.dict(os.environ, {"CODEX_HOME":str(self.codex), "CLAUDE_CONFIG_DIR":str(self.claude),
+                                     "ANTIGRAVITY_HOME":str(self.root/"antigravity"), "GEMINI_HOME":str(self.root/"gemini"),
                                      "MEMDEX_HOME":str(self.root/"settings")}):
             studio = Studio(self.root/"fresh.db", 25)
             current = studio.dispatch("initial", {})
