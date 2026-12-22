@@ -6,6 +6,15 @@ All notable changes to memdex are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Tool notes: what was learnt about an app or a site stays learnt.** How a browser, a CLI or a website
+  behaves on this machine was found out in whatever project the agent stood in and left there, in a handoff
+  that the next session of another project never read; of 158 notes on the author's machine 144 were
+  handoffs and none was about a tool. `remember(kind="tool", title="<name>: <what works or fails>")`
+  (`memdex remember tool …`) saves it for the machine. Every project's brief lists them under
+  `tools on this machine`, the ones named in the task or in the last handoff's Next first and the rest
+  counted per tool; `search` returns them from any project and `note(id)` reads or archives one. A title
+  with no tool name, a file reference, or text that looks like a key or a password is refused. They are
+  kept under the machine-wide key `*`, which `prune --all-projects` and Studio's project list leave alone.
 - **The brief names the other open threads.** A folder used for several pieces of work at once (a shared
   scratch project, a monorepo) has several open loops, and the brief showed only the newest handoff. On the
   author's machine one shared folder held 42 live handoffs about five unrelated jobs, and a session that

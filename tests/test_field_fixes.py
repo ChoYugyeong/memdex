@@ -495,5 +495,84 @@ class StudioFieldTests(Base):
         self.assertEqual([c["title"] for c in fourth.listing(self.project.key)], ["renamed"])
         self.assertEqual(json.loads(cache.read_text(encoding="utf-8"))["version"], studio_chats.CACHE_VERSION)
 
+
+class ToolNotesTests(Base):
+    """How an app or a site behaves on this machine is learnt in one project and needed in all of them."""
+
+    def session(self, folder, agent="claude"):
+        from memdex.tools import Session
+        s = Session(self.store, agent_name=agent)
+        s.cwd = folder
+        return s
+
+    def setUp(self):
+        super().setUp()
+        self.other = os.path.join(self.tmp, "other")
+        os.makedirs(self.other)
+        self.here = self.session(self.root)
+        self.there = self.session(self.other, "codex")
+
+    def test_a_tool_note_saved_in_one_project_is_in_every_brief_and_search(self):
+        out = self.here.remember("tool", "ego-browser: sites that need a login open in the user's profile",
+                                 "The built-in pane has no session for them.")
+        self.assertIn("saved tool #", out)
+        nid = int(out.split("#")[1].split(".")[0].split()[0])
+        brief = render_brief(self.store, resolve(self.other), "codex@other")
+        self.assertIn("tools on this machine", brief)
+        self.assertIn(f"#{nid} ego-browser: sites that need a login", brief)
+        self.assertIn(f"[tool #{nid}]", self.there.search("login profile"))
+        self.assertIn("built-in pane has no session", self.there.note(nid))
+        self.assertEqual(self.store.count_notes(self.project, "tool"), 0)  # it is not this project's note
+
+    def test_archiving_from_another_project_takes_it_out_of_the_brief(self):
+        out = self.here.remember("tool", "gh: two accounts, switch before pushing", "")
+        nid = int(out.split("#")[1].split(".")[0])
+        self.assertEqual(self.there.note(nid, "archive"), f"archived #{nid}.")
+        self.assertNotIn("tools on this machine", render_brief(self.store, self.project, "claude@proj"))
+
+    def test_what_is_not_a_tool_note_is_refused(self):
+        self.assertIn("tool notes are titled", self.here.remember("tool", "works better with retries"))
+        self.assertIn("tool notes are titled", self.here.remember("tool", "ego-browser:"))
+        self.assertIn("belong to the machine", self.here.remember("tool", "git: x", files=["a.py"]))
+        self.assertIn("leave keys, tokens and passwords out",
+                      self.here.remember("tool", "portal: sign in", "password: hunter2-abc"))
+        self.assertNotIn("tools on this machine", render_brief(self.store, self.project, "claude@proj"))
+
+    def test_the_tool_named_in_the_task_is_listed_first_and_the_rest_are_counted(self):
+        for i in range(8):
+            self.here.remember("tool", f"slack: quirk number {i} of the web client", f"detail {i} " * (i + 3))
+        self.here.remember("tool", "bunjang: the API answers 403 to curl, read the search page instead", "")
+        self.store.db.execute("UPDATE notes SET created_at=created_at-9000 WHERE title LIKE 'bunjang%'")
+        self.store.db.commit()
+        line = next(l for l in render_brief(self.store, self.project, "claude@proj",
+                                            task="find used parts on bunjang").splitlines()
+                    if l.startswith("tools on this machine"))
+        self.assertLess(line.index("bunjang:"), line.index("slack:"))
+        self.assertIn("more: slack (3)", line)
+
+    def test_cleaning_up_deleted_projects_keeps_the_machines_notes(self):
+        from memdex import maintenance
+        self.here.remember("tool", "ego-browser: keep me", "")
+        gone = resolve(self.other)
+        self.store.add_note(gone, "note", "from a folder that is gone", "x", "qa")
+        shutil.rmtree(self.other)
+        report = maintenance.prune(self.store, all_projects=True, vacuum=False)
+        self.assertEqual(report["notes"], 1)
+        self.assertIn("tools on this machine", render_brief(self.store, self.project, "claude@proj"))
+
+    def test_studio_does_not_list_the_machine_as_a_project(self):
+        from memdex.studio_rpc import project_groups
+        self.here.remember("tool", "ego-browser: keep me", "")
+        self.store.add_note(self.project, "note", "a", "b", "qa")
+        self.store.db.commit()
+        self.assertEqual([g["key"] for g in project_groups(self.path)], [self.project.key])
+
+    def test_the_command_line_saves_one(self):
+        code, out, _ = self.cli("remember", "tool", "ego-browser: from a terminal")
+        self.assertEqual(code, 0)
+        self.assertIn("saved tool #", out)
+        code, out, _ = self.cli("remember", "tool", "no name here")
+        self.assertEqual(code, 1)
+
 if __name__ == "__main__":
     unittest.main()

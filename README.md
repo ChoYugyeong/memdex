@@ -410,7 +410,7 @@ Listed by default — the coordination loop:
 | `post` / `inbox` | Messaging | Send to an exact route or reply to an inbox message ID; read unread mail, optionally batched. |
 | `session_routes` | Finding a chat | Native chat ID, checkout, explicit `task_id`, label and last contact. Bind `task_id` for work dispatch; labels are discovery hints. |
 | `handoff` | End of session, or low on context | Done / next / decisions / pitfalls plus open ledger items; releases your claims. |
-| `remember` / `note` | Something non-obvious | Save, read, confirm, pin or archive a `note`, `decision`, `pitfall` or `todo`, optionally linked to files. |
+| `remember` / `note` | Something non-obvious | Save, read, confirm, pin or archive a `note`, `decision`, `pitfall` or `todo`, optionally linked to files. `kind=tool` saves how an app, CLI or site behaves on this machine (`<name>: …`) for every project's brief. |
 | `search` | Before exploring from scratch | Notes, handoffs, summaries and files; keyword plus optional local embeddings. |
 
 Opt-in with `MEMDEX_TOOLS`:
@@ -547,6 +547,7 @@ memdex search "locked"
 memdex search "why did we change retry policy" --cue "backoff decision" --cue "old timeout" --as-of 2026-10-15
 memdex search "TLS certificate policy" --valid-at 2024-05-01
 memdex remember pitfall "WAL mode needed" --body "…" --files src/store.py
+memdex remember tool "gh: two accounts, switch before a push" --body "…"   # for every project on this machine
 memdex remember decision "sqlite only" --importance 3 --pin
 memdex remember experience "recover wheel build" --outcome success --context "stale build cache" --step "clear cache" --step "rebuild in a clean venv" --evidence "wheel installed"
 memdex eval                              # synthetic retrieval score, plus natural-language questions with and without vectors

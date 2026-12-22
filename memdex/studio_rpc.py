@@ -32,7 +32,7 @@ def project_groups(path, current=None):
         for table, stamp in (("messages", "created_at"), ("tasks", "updated_at"), ("sessions", "last_seen_at"), ("notes", "created_at")):
             if table in tables:
                 for key, count, seen in db.execute(
-                    f"SELECT project,COUNT(*),MAX({stamp}) FROM {table} WHERE project <> '' GROUP BY project"
+                    f"SELECT project,COUNT(*),MAX({stamp}) FROM {table} WHERE project NOT IN ('', '*') GROUP BY project"
                 ):
                     row = group(key)
                     if table in ("messages", "tasks"):
