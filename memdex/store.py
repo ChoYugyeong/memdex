@@ -91,7 +91,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS fts_map_key ON fts_map(src, ref, scope);
 CREATE INDEX IF NOT EXISTS fts_map_scope ON fts_map(scope);
 """
 
-NOTE_KINDS = ("note", "decision", "pitfall", "handoff", "todo", "experience")
+NOTE_KINDS = ("note", "decision", "pitfall", "handoff", "todo", "experience", "tool")
+# A tool note is how an app, a CLI, a browser or a site behaves on this machine: what failed, what worked.
+# It belongs to the machine, not to the folder the agent stood in when it found out, so it is kept under
+# one key that every project's brief and search read.
+# "*" is the machine-wide key everywhere else too (team.GLOBAL, summary vectors).
+MACHINE = Project("", "*", "this machine", False)
+MACHINE_KINDS = ("tool",)
 
 # Bumped whenever SCHEMA changes. Databases carry it in PRAGMA user_version, so a
 # newer memdex can refuse to write into a schema it does not understand, and an
@@ -203,7 +209,7 @@ MIGRATIONS: dict[int, str] = {
 # often and recently" above "written recently and never used". Pitfalls and decisions get a prior
 # because ignoring them costs more than ignoring a note. Below COLD a note stays stored and
 # searchable on request but stops spending brief and default-search budget (never deleted).
-KIND_PRIOR = {"pitfall": 1.0, "decision": 0.5, "todo": 0.3, "handoff": 0.0, "note": 0.0}
+KIND_PRIOR = {"pitfall": 1.0, "decision": 0.5, "tool": 0.5, "todo": 0.3, "handoff": 0.0, "note": 0.0}
 COLD = -3.0
 
 

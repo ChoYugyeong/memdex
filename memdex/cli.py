@@ -152,7 +152,7 @@ def cmd_remember(args) -> int:
                                   context=args.context or "", steps=args.step, evidence=args.evidence or "")
     print(out)
     errors = ("kind must", "title is required", "experience notes require", "outcome, context",
-              "valid_until must", "use an ISO-8601")
+              "valid_until must", "use an ISO-8601", "tool notes are", "tool notes belong")
     return 1 if out.startswith(errors) else 0
 
 
@@ -1483,7 +1483,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     action.add_argument("--pin", action="store_true", help="show it at the top of every brief")
     action.add_argument("--unpin", action="store_true", help="stop showing it at the top of every brief")
     sp = add("remember", cmd_remember, "save a note, decision, pitfall, todo, or task experience")
-    sp.add_argument("kind", choices=["note", "decision", "pitfall", "todo", "experience"])
+    sp.add_argument("kind", choices=["note", "decision", "pitfall", "todo", "experience", "tool"])
     sp.add_argument("title")
     sp.add_argument("--body", default="")
     sp.add_argument("--files", nargs="*", default=None, help="files this note is about (flagged when they change)")

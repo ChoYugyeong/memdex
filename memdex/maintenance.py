@@ -127,7 +127,8 @@ def prune(
         keys |= {r[0] for r in db.execute("SELECT DISTINCT project FROM messages")}
         keys |= {r[0] for r in db.execute("SELECT DISTINCT project FROM claims")}
         keys |= {r[0] for r in db.execute("SELECT DISTINCT project FROM cursors")}
-        project_keys = [k for k in keys if k and not os.path.isdir(k)]
+        # "*" is not a folder that went away: it holds what belongs to the machine (tool notes).
+        project_keys = [k for k in keys if k and k != "*" and not os.path.isdir(k)]
         for key in project_keys:
             report["notes"] += count("SELECT count(*) FROM notes WHERE project=?", (key,))
             report["messages"] += count("SELECT count(*) FROM messages WHERE project=?", (key,))
