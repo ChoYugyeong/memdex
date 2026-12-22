@@ -468,7 +468,9 @@ class StudioFieldTests(Base):
         uid = "11111111-2222-4333-8444-555555555555"
         log = claude / "projects" / "any" / (uid + ".jsonl")
         log.parent.mkdir(parents=True)
-        row = {"sessionId": uid, "cwd": self.root, "type": "user",
+        # The project's own root: a CI temp folder is a symlink or a short name, and a chat is filed under
+        # the folder as its transcript spells it.
+        row = {"sessionId": uid, "cwd": self.project.root, "type": "user",
                "message": {"role": "user", "content": [{"type": "text", "text": "first question"}]}}
         log.write_text(json.dumps(row) + "\n", encoding="utf-8")
         cache = Path(self.tmp) / "studio-chats.json"
