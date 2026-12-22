@@ -677,6 +677,9 @@ biggest wins (file → outline):
 | `MEMDEX_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama 주소. 연결이 안 되면 조용히 키워드 검색으로 돌아갑니다. |
 | `MEMDEX_EMBED_RETRY` | `300` | 모델 서버가 응답하지 않을 때 memdex가 다시 묻기까지 기다리는 초. 이 대기는 같은 DB를 쓰는 모든 memdex 프로세스가 공유합니다(DB 옆의 표식 파일). 그래서 Ollama가 꺼져 있어도 브리프·검색마다 약 3초씩 늦어지지 않고, 5분에 한 번만 연결 실패를 겪습니다. `0`이면 호출마다 묻습니다. `memdex doctor`는 항상 실제로 확인합니다. |
 | `MEMDEX_TASK_STALE_DAYS` | `14` | 이 날짜만큼 아무도 손대지 않은 열린 목표(목표나 그 아래 작업 모두)는 브리프의 작업 장부에 나열하지 않고 마지막 한 줄로만 알립니다. 그래서 장부의 줄은 움직이는 일에 쓰입니다. `memdex task stale`로 목록을 볼 수 있고, 아무것도 닫지 않습니다. `0`이면 예전처럼 모두 나열합니다. |
+| `MEMDEX_THREAD_DAYS` | `7` | 한 폴더에서 여러 일을 하면 열린 일도 여러 개입니다. 브리프는 최신 인수인계 말고도 이 날짜 안의 다른 인수인계를 작업별로 하나씩, 최대 세 개까지 Next 줄과 함께 알려 줍니다(제목 첫머리가 같으면 같은 작업으로 봅니다). `0`이면 이 줄을 끕니다. |
+| `MEMDEX_AUTO_BACKUP` | `1` | 데이터베이스 자동 스냅샷 간격(일). 가장 최근 스냅샷이 이보다 오래됐으면 세션 시작 훅이 백그라운드로 하나 만듭니다. 예약 작업에서는 `memdex backup --auto`가 같은 일을 합니다. `0`이면 끕니다. |
+| `MEMDEX_BACKUP_KEEP` | `3` | 자동 스냅샷(`memdex-auto-*.db`)을 몇 개 남길지. `memdex backup`으로 직접 만든 스냅샷은 지우지 않습니다. |
 | `MEMDEX_KENSAKU` | PATH의 `kensaku-cli` | Kensaku CLI 경로, 또는 `off`. |
 
 **절대 읽지 않는 것:** 비밀로 보이는 파일(`.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`, `.npmrc` 등), 바이너리, 락 파일,

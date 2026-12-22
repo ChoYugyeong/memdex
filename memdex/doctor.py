@@ -139,8 +139,12 @@ def run(path: Optional[str] = None, db_path: Optional[str] = None, offline: bool
         from pathlib import Path
         backups = list((Path(store.path).parent / "backups").glob("memdex-*.db"))
         latest = max((p.stat().st_mtime for p in backups), default=0)
-        rep.add(OK if latest and time.time() - latest < 86400 else WARN, "backup",
-                f"default backup directory: {_ago(latest)}; {len(backups)} snapshot(s). "
+        from .database import auto_backup_settings
+        days, keep = auto_backup_settings()
+        auto = (f"automatic: one every {days:g} day(s) at session start, newest {keep} kept" if days
+                else "automatic snapshots off (MEMDEX_AUTO_BACKUP=0)")
+        rep.add(OK if latest and time.time() - latest < max(1.0, days) * 86400 * 2 else WARN, "backup",
+                f"default backup directory: {_ago(latest)}; {len(backups)} snapshot(s); {auto}. "
                 "Create/verify: memdex backup (no automatic restore)")
 
         project = resolve(path or os.getcwd())

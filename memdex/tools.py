@@ -1514,6 +1514,62 @@ def _task_context(store: Store, project: Project, task: str, pinned_ids: set) ->
     return lines
 
 
+# A folder used for several pieces of work at once (a shared scratch project, a monorepo) has several
+# open loops, and the newest handoff is only one of them. The brief names up to this many others.
+OTHER_THREADS = 3
+THREAD_LEAD_WORDS = 4
+
+
+def thread_days() -> float:
+    """How far back another thread's handoff still counts as open (MEMDEX_THREAD_DAYS, 0 turns the line off)."""
+    try:
+        return max(0.0, float(os.environ.get("MEMDEX_THREAD_DAYS", "7")))
+    except ValueError:
+        return 7.0
+
+
+def _thread_lead(title: str) -> list:
+    """The words a handoff's title opens with. Handoffs of one piece of work start alike ("원룸 시트 …",
+    "PSD v6 3차 …") while their endings differ, so the opening is what tells two threads apart."""
+    title = title[6:] if title.startswith("auto: ") else title
+    return [w for w in re.findall(r"\w+", title.lower()) if len(w) > 1][:THREAD_LEAD_WORDS]
+
+
+def _same_thread(a: list, b: list) -> bool:
+    """The same first word and one more opening word in common (a one-word title: the first word)."""
+    if not a or not b or a[0] != b[0]:
+        return False
+    return len(set(a) & set(b)) >= min(2, len(a), len(b))
+
+
+def other_threads(store: Store, project: Project, shown, now: Optional[float] = None) -> list:
+    """Recent handoffs about other work than the one the brief shows: the newest of each thread, with a Next.
+
+    Nothing is inferred beyond the titles: a handoff whose title opens like the shown one, or like a newer
+    one already picked, is the same thread and is left out.
+    """
+    days = thread_days()
+    if not days or shown is None:
+        return []
+    cutoff = (now or time.time()) - days * 86400
+    seen = [_thread_lead(shown["title"] or "")]
+    picked = []
+    for row in store.list_notes(project, "handoff", 60):
+        if row["id"] == shown["id"] or (row["created_at"] or 0) < cutoff:
+            continue
+        lead = _thread_lead(row["title"] or "")
+        if not lead or any(_same_thread(lead, other) for other in seen):
+            continue
+        seen.append(lead)
+        # A draft written from evidence has no Next of its own, only the checkout's uncommitted paths,
+        # which the shown handoff or `git status` already says.
+        if _split_handoff(row["body"])[1] and not (row["title"] or "").startswith("auto: "):
+            picked.append(row)
+        if len(picked) >= OTHER_THREADS:
+            break
+    return picked
+
+
 def render_brief(store: Store, project: Project, agent: str, max_chars: int = BRIEF_CHARS,
                  home: Optional[str] = None, mailbox: Optional[str] = None, task: str = "",
                  tools: Optional[frozenset] = None) -> str:
@@ -1580,7 +1636,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
             pinned_ids.add(p["id"])
             used += len(line)
         head.append("pinned:\n" + "\n".join(shown))
-    next_line = ""
+    next_line = threads_block = ""
     # A different chat's latest handoff must not become this task's "do first" instruction. With a task,
     # handoffs are retrieved like any other note rather than unconditionally injected at the head.
     ho = [] if task else store.list_notes(project, "handoff", 1)
@@ -1600,6 +1656,12 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         if rest:
             block.append(clip(rest, 300))
         head.append("\n".join(block))
+        others = other_threads(store, project, h)
+        if others:
+            lines = [f"#{o['id']} ({ago(o['created_at'])}) {clip(_task_text(o['title'], 200), 48)} → "
+                     f"{clip(_task_text(_split_handoff(o['body'])[1].splitlines()[0], 300), 90)}" for o in others]
+            threads_block = ("other open threads (not this handoff's; note(id) to resume one):\n"
+                             + "\n".join(lines))
     # Open work and blockers stay next to the handoff so a partial attempt is not compressed into a
     # single optimistic "done" sentence. `reported` is shown as awaiting a check, never as complete.
     task_overview = render_task_overview(store.task_rows(project), fold_stale=True)
@@ -1612,6 +1674,9 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
             head.append("collaboration: " + "; ".join(f"#{r['task']} {json.loads(r['config'])['mode']} → collaborate(status, task_id)" for r in modes))
 
     middle: list[tuple[int, str]] = []  # (priority, text): lower priority is trimmed first
+    if threads_block:
+        # Context, not a blocker: first in the middle, and the first thing a tight budget keeps there.
+        middle.append((6, threads_block))
     if task:
         head.append(f"task: {task}")
         matches = _task_context(store, project, task, pinned_ids)
@@ -1689,11 +1754,12 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         middle.append((2, " · ".join(parts)))
     suggest_paths = list(st.get("changed_paths") or []) + [
         c["path"] for c in store.active_claims(project) if c["agent"] == agent and c["path"]]
+    # The task and the Next line are sentences, not paths: as paths their words were cut at the first
+    # "/" or "." and every remaining word counted as a file name.
+    suggest_text = next_line[:200]
     if task:
-        suggest_paths = [task]
-    if next_line:
-        suggest_paths.append(next_line[:80])
-    sug = skills.suggest(store, suggest_paths, limit=3) if show_skills else []
+        suggest_paths, suggest_text = [], task
+    sug = skills.suggest(store, suggest_paths, text=suggest_text, limit=3) if show_skills else []
     if sug:
         shown = ", ".join(
             f"{m['name']} ({', '.join(m['matched'][:2])}{' · ' + str(m['similarity']) if m['similarity'] else ''})"

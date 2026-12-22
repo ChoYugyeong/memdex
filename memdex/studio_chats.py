@@ -15,6 +15,7 @@ from .board import read_db
 
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 HEADER_BYTES = 512 * 1024
+CACHE_VERSION = 1
 LINE_BYTES = 4 * 1024 * 1024
 PAGE_BYTES = 8 * 1024 * 1024
 PAGE_TURNS = 30
@@ -291,8 +292,12 @@ def _codex_titles(home):
 
 
 class LocalChats:
-    def __init__(self, codex=None, claude=None, memdex_db=None, antigravity=None, gemini=None):
+    def __init__(self, codex=None, claude=None, memdex_db=None, antigravity=None, gemini=None, cache=None):
         self.memdex_db = memdex_db
+        # Where the transcripts' headers are kept between runs. Reading the working folder and the title
+        # back out of every transcript is most of a cold start with some hundreds of chats on disk; a file
+        # whose size and time have not changed is not opened again.
+        self.cache = Path(cache) if cache else None
         self.codex = Path(codex or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         self.claude = Path(claude or os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         self.antigravity = Path(antigravity or os.environ.get("ANTIGRAVITY_HOME") or Path.home() / ".gemini" / "antigravity")
@@ -301,6 +306,35 @@ class LocalChats:
         self.chats = {}
         self.cursors = {}
         self.checked = None
+        self._load_cache()
+
+    def _load_cache(self):
+        if not self.cache:
+            return
+        try:
+            doc = json.loads(self.cache.read_bytes())
+            rows = doc["files"] if doc.get("version") == CACHE_VERSION else {}
+            self.files = {Path(name): ((int(size), int(mtime)), str(cwd), str(title))
+                          for name, (size, mtime, cwd, title) in rows.items()}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            self.files = {}
+        self._saved = dict(self.files)
+
+    def _save_cache(self):
+        if not self.cache or self.files == self._saved:
+            return
+        doc = {"version": CACHE_VERSION,
+               "files": {str(path): [sig[0], sig[1], cwd, title] for path, (sig, cwd, title) in self.files.items()}}
+        partial = self.cache.with_name(self.cache.name + f".{os.getpid()}.partial")
+        try:
+            partial.write_text(json.dumps(doc, ensure_ascii=True), encoding="utf-8")
+            os.replace(partial, self.cache)
+            self._saved = dict(self.files)
+        except OSError:
+            try:
+                partial.unlink()
+            except OSError:
+                pass
 
     def _bindings(self):
         bindings = {}
@@ -367,6 +401,7 @@ class LocalChats:
                     continue
         self.files, self.chats = headers, chats
         self.checked = time.monotonic()
+        self._save_cache()
 
     def groups(self):
         self.refresh()

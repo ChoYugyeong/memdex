@@ -215,53 +215,60 @@ def refresh(store, agent: str, project_root: Optional[str] = None, home: Optiona
     seen_sha: set[str] = set()
     per_agent: dict[str, set[str]] = {}
     found = updated = unchanged = removed = 0
-    with store.db:
-        for root, who in jobs:
-            for path in discover_paths(root):
-                try:
-                    if os.path.islink(path):
-                        continue
-                    st = os.stat(path)
-                except OSError:
+    # The walk reads and hashes hundreds of files across every agent's folders. It used to run inside the
+    # write transaction, which began at the first changed skill: on a machine where a skill pack had just
+    # been installed, every other session's write (and every open) waited behind the rest
+    # of the walk and failed with "database is locked". Collect first, then write in one short transaction.
+    upserts: list[tuple] = []
+    drops: list[int] = []
+    for root, who in jobs:
+        for path in discover_paths(root):
+            try:
+                if os.path.islink(path):
                     continue
-                seen_paths.add(path)
-                prev = known.get(path)
-                if (not force and prev is not None and prev["sha"] and prev["agent"] == who
-                        and prev["mtime"] == st.st_mtime and prev["size"] == st.st_size):
-                    seen_sha.add(prev["sha"])
-                    per_agent.setdefault(who, set()).add(prev["name"])
-                    unchanged += 1
-                    continue
-                name, desc = parse(path)
-                if not name:
-                    continue
-                sha = _sha(path)
-                if sha and sha in seen_sha:
-                    # The same SKILL.md installed in two places is one skill: the first root wins.
-                    if prev is not None and store.db.execute("DELETE FROM skills WHERE id=?",
-                                                             (prev["id"],)).rowcount:
-                        removed += 1
-                    continue
-                if sha:
-                    seen_sha.add(sha)
-                store.db.execute(
-                    "INSERT INTO skills(agent, name, description, path, invoke, updated_at, mtime, size, sha, origin)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?) "
-                    "ON CONFLICT(agent, name) DO UPDATE SET description=excluded.description, "
-                    "path=excluded.path, updated_at=excluded.updated_at, mtime=excluded.mtime, "
-                    "size=excluded.size, sha=excluded.sha, origin=excluded.origin",
-                    (who, name, desc, path, "", now, st.st_mtime, st.st_size, sha,
-                     _origin(path, project_root, home)))
-                per_agent.setdefault(who, set()).add(name)
-                found += 1
-                if prev is not None:
-                    updated += 1
-        # Skill files that disappeared since the last scan are dropped; hand-shared ones (no path) stay.
-        for path, prev in known.items():
-            if path in seen_paths or not any(_under(path, root) for root, _ in jobs):
+                st = os.stat(path)
+            except OSError:
                 continue
-            if store.db.execute("DELETE FROM skills WHERE id=?", (prev["id"],)).rowcount:
+            seen_paths.add(path)
+            prev = known.get(path)
+            if (not force and prev is not None and prev["sha"] and prev["agent"] == who
+                    and prev["mtime"] == st.st_mtime and prev["size"] == st.st_size):
+                seen_sha.add(prev["sha"])
+                per_agent.setdefault(who, set()).add(prev["name"])
+                unchanged += 1
+                continue
+            name, desc = parse(path)
+            if not name:
+                continue
+            sha = _sha(path)
+            if sha and sha in seen_sha:
+                # The same SKILL.md installed in two places is one skill: the first root wins.
+                if prev is not None:
+                    drops.append(prev["id"])
+                continue
+            if sha:
+                seen_sha.add(sha)
+            upserts.append((who, name, desc, path, "", now, st.st_mtime, st.st_size, sha,
+                            _origin(path, project_root, home)))
+            per_agent.setdefault(who, set()).add(name)
+            found += 1
+            if prev is not None:
+                updated += 1
+    # Skill files that disappeared since the last scan are dropped; hand-shared ones (no path) stay.
+    for path, prev in known.items():
+        if path in seen_paths or not any(_under(path, root) for root, _ in jobs):
+            continue
+        drops.append(prev["id"])
+    with store.db:
+        for ident in drops:
+            if store.db.execute("DELETE FROM skills WHERE id=?", (ident,)).rowcount:
                 removed += 1
+        store.db.executemany(
+            "INSERT INTO skills(agent, name, description, path, invoke, updated_at, mtime, size, sha, origin)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(agent, name) DO UPDATE SET description=excluded.description, "
+            "path=excluded.path, updated_at=excluded.updated_at, mtime=excluded.mtime, "
+            "size=excluded.size, sha=excluded.sha, origin=excluded.origin", upserts)
         _meta_put(store.db, "scan_at", now)
     return {"found": found, "updated": updated, "unchanged": unchanged, "removed": removed,
             "agents": sorted(who for who, names in per_agent.items() if names)}
@@ -834,10 +841,17 @@ EXTENSION_HINTS = {
 # The brief must stay fast, so suggestion fills at most this many uncached skill vectors per call; the
 # rest is keyword-only until a later call fills them in.
 EMBED_BUDGET = 2
+# A word from a sentence is evidence for a skill only while this few skills use it: at most this many,
+# or this share of a large registry.
+PROSE_MAX_SKILLS = 3
+PROSE_MAX_SHARE = 0.02
 
 
 def suggest(store, paths: list[str], text: str = "", limit: int = 3) -> list[dict[str, Any]]:
     """Which skills fit what this session is about to touch.
+
+    `paths` are files (or words a person typed as the query); `text` is a sentence about the work, such
+    as the handoff's Next line, whose words count only when they are specific to a few skills.
 
     Two layers, chosen automatically: the keyword layer (file stems, extension hints, the handoff's Next
     line scored against names and descriptions — always on, zero cost) and, when an embedding backend is
@@ -866,6 +880,20 @@ def suggest(store, paths: list[str], text: str = "", limit: int = 3) -> list[dic
     if not rows:
         return []
 
+    # A sentence (the handoff's Next line, a task) is weaker evidence than a file name: most of its words
+    # are not about any skill. A word from it counts only when few skills use it, and a skill reached
+    # through such words alone needs one in its name or two of them. Without this, one ordinary word
+    # ("the", "user", "사용자가") in a description was enough to recommend a skill at every session start.
+    prose = {t for t in _tokens(text or "") if len(t) > 2} - terms
+    if prose:
+        docs = {}
+        for r in rows:
+            docs.setdefault(r["name"], (_tokens(r["name"]) + _tokens(r["description"] or ""),
+                                        r["name"].lower() + " " + (r["description"] or "").lower()))
+        # In a registry of a handful, "few" is a quarter of it: there every word looks rare by count.
+        common = min(max(PROSE_MAX_SKILLS, int(len(docs) * PROSE_MAX_SHARE)), max(1, len(docs) // 4))
+        prose = {t for t in prose if sum(1 for words, blob in docs.values() if _hit(t, words, blob)) <= common}
+
     keyword: dict[str, float] = {}
     merged: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -873,6 +901,11 @@ def suggest(store, paths: list[str], text: str = "", limit: int = 3) -> list[dic
         ntext, dtext = r["name"].lower(), (r["description"] or "").lower()
         matched = sorted(t for t in terms if _hit(t, nw, ntext) or _hit(t, dw, dtext))
         kw = sum(3 if _hit(t, nw, ntext) else 1 for t in matched)
+        said = sorted(t for t in prose if _hit(t, nw, ntext) or _hit(t, dw, dtext))
+        named = [t for t in said if _hit(t, nw, ntext)]
+        if named or len(said) >= 2:
+            matched = sorted(set(matched) | set(said))
+            kw += sum(3 if t in named else 1 for t in said)
         m = merged.setdefault(r["name"], {"name": r["name"], "description": r["description"] or "",
                                           "invoke": r["invoke"] or "", "agents": [], "matched": [],
                                           "score": 0.0, "similarity": 0.0, "sha": r["sha"] or ""})
@@ -912,7 +945,8 @@ def suggest(store, paths: list[str], text: str = "", limit: int = 3) -> list[dic
         m["score"] = round(0.55 * kw_norm + 0.45 * cos, 3)
         m["similarity"] = round(cos, 3)
 
-    out = sorted(merged.values(), key=lambda m: (-m["score"], m["name"]))[:limit]
+    # A skill that no word and no vector pointed at is not a suggestion, however short the list is.
+    out = sorted((m for m in merged.values() if m["score"] > 0), key=lambda m: (-m["score"], m["name"]))[:limit]
     for m in out:
         m["agents"] = sorted(set(m["agents"]), key=lambda a: (a != "any", a))
     return out
