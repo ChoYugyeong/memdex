@@ -77,8 +77,8 @@ CREATE INDEX IF NOT EXISTS task_events_task ON task_events(project, task_id, id)
 CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY, canonical TEXT, updated_at REAL);
 CREATE TABLE IF NOT EXISTS claims(
     project TEXT, agent TEXT, path TEXT, intent TEXT, created_at REAL, expires_at REAL,
-    exclusive INTEGER DEFAULT 0, token INTEGER DEFAULT 0, sha TEXT,
-    PRIMARY KEY(project, agent, path));
+    exclusive INTEGER DEFAULT 0, token INTEGER DEFAULT 0, sha TEXT, session TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(project, agent, session, path));
 CREATE TABLE IF NOT EXISTS vectors(src TEXT, ref TEXT, scope TEXT, vec BLOB, PRIMARY KEY(src, ref, scope));
 CREATE TABLE IF NOT EXISTS card_vectors(
     sha TEXT NOT NULL, model TEXT NOT NULL, card INTEGER NOT NULL, vec BLOB NOT NULL, created_at REAL,
@@ -102,7 +102,7 @@ MACHINE_KINDS = ("tool",)
 # Bumped whenever SCHEMA changes. Databases carry it in PRAGMA user_version, so a
 # newer memdex can refuse to write into a schema it does not understand, and an
 # older one can be upgraded instead of failing on a missing column.
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # Columns that later versions added. Applied after the migrations as an idempotent top-up, because a
 # migration script that alters two columns aborts on the first "duplicate column" and never reaches the
@@ -201,6 +201,10 @@ MIGRATIONS: dict[int, str] = {
     # actual conversation to inspect/open. Existing IDs cannot be reversed from route hashes.
     17: ("ALTER TABLE chat_routes ADD COLUMN conversation_id TEXT;"
          "ALTER TABLE chat_routes ADD COLUMN task_id INTEGER;"),
+    # v18: a claim belongs to a session, not only to an agent name: two Claude sessions in one checkout are
+    # both "claude@repo" and overwrote each other's locks. The session joins the primary key, which SQLite
+    # can only change by rebuilding the table; _add_claim_session does that after this marker.
+    18: "SELECT 1;",
 }
 
 # Activation: how accessible a memory is, after ACT-R's base-level learning (Anderson & Schooler
@@ -410,9 +414,33 @@ class Store:
                         raise
             if version == 8:
                 self._restore_superseded_note_index()
+            if version == 18:
+                self._add_claim_session()
             self.db.execute(f"PRAGMA user_version={version}")
         self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         return SCHEMA_VERSION
+
+    def _add_claim_session(self) -> None:
+        """Rebuild `claims` with the session in its primary key; live claims keep an unknown ('') session."""
+        def columns() -> list[str]:
+            return [row[1] for row in self.db.execute("PRAGMA table_info(claims)")]
+        if "session" in columns():
+            return
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            have = columns()  # another process may have rebuilt it while this one waited for the lock
+            if "session" not in have:
+                create = re.search(r"CREATE TABLE IF NOT EXISTS (claims\(.*?\));\n", SCHEMA, re.S).group(1)
+                self.db.execute("ALTER TABLE claims RENAME TO claims_v17")
+                self.db.execute("CREATE TABLE " + create)
+                names = ", ".join(have)
+                self.db.execute(f"INSERT INTO claims({names}) SELECT {names} FROM claims_v17")
+                self.db.execute("DROP TABLE claims_v17")
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
 
     def _make_fts(self) -> bool:
         exists = self.db.execute("SELECT sql FROM sqlite_master WHERE name='fts'").fetchone()
@@ -2061,7 +2089,7 @@ class Store:
 
     def claim(self, project: Project, agent: str, paths: list[str], intent: str,
               minutes: int = 120, exclusive: bool = False, force: bool = False,
-              refresh: bool = False) -> ClaimResult:
+              refresh: bool = False, session: str = "") -> ClaimResult:
         """Record what an agent is working on.
 
         An exclusive claim is a lock: it is refused while another agent holds any
@@ -2073,6 +2101,9 @@ class Store:
         Every grant carries a fencing token (the next number for this project) and the sha of the file it
         was taken against. `refresh` re-stamps both on claims this agent already holds — the "I re-read the
         file, the lock is still mine" move that `hook pre-edit` asks for.
+
+        `session` is the host's id for the calling chat. Two sessions of one agent refuse each other as two
+        agents do; without an id on either side only the agent name tells them apart (see owns_claim).
         """
         now = time.time()
         if isinstance(paths, str):  # "a.py" must lock a.py, not the letters a, ., p, y
@@ -2085,24 +2116,27 @@ class Store:
                 for p in paths:
                     self.db.execute(
                         "UPDATE claims SET expires_at=?, token=?, sha=? "
-                        "WHERE project=? AND agent=? AND path=?",
-                        (now + minutes * 60, token, self._claim_sha(project, p), project.key, agent, p))
+                        "WHERE project=? AND agent=? AND path=? AND (session IN (?, '') OR ?='')",
+                        (now + minutes * 60, token, self._claim_sha(project, p), project.key, agent, p,
+                         session, session))
                 row = self.db.execute("SELECT count(*) FROM claims WHERE project=? AND agent=? AND token=?",
                                       (project.key, agent, token)).fetchone()
                 return ClaimResult(bool(row[0]), [], [], token)
-            others = self.db.execute("SELECT * FROM claims WHERE project=? AND agent<>? AND expires_at>?",
-                                     (project.key, agent, now)).fetchall()
+            others = [c for c in self.active_claims(project) if not owns_claim(c, agent, session)]
             overlapping = [c for c in others if any(_overlaps(c["path"], p) for p in paths)]
             blocking = [c for c in overlapping if exclusive or c["exclusive"]]
             if blocking and not force:
                 return ClaimResult(False, overlapping, blocking)
             token = self._next_token(project)
             for p in paths:
+                # A claim made before the session was known is this agent's own: take it over, not beside it.
+                self.db.execute("DELETE FROM claims WHERE project=? AND agent=? AND path=? AND session=''",
+                                (project.key, agent, p))
                 self.db.execute(
                     "INSERT OR REPLACE INTO claims(project, agent, path, intent, created_at, expires_at, "
-                    "exclusive, token, sha) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "exclusive, token, sha, session) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (project.key, agent, p, intent, now, now + minutes * 60, int(bool(exclusive)), token,
-                     self._claim_sha(project, p)))
+                     self._claim_sha(project, p), session))
         return ClaimResult(True, overlapping, blocking, token)
 
     def _next_token(self, project: Project) -> int:
@@ -2131,25 +2165,34 @@ class Store:
         """Current sha of a claimed path, for the pre-edit check."""
         return self._claim_sha(project, _claim_path(rel))
 
-    def release(self, project: Project, agent: str, paths: Optional[list[str]] = None) -> int:
+    def release(self, project: Project, agent: str, paths: Optional[list[str]] = None,
+                session: str = "") -> int:
+        """Drop an agent's claims; with a `session`, only that session's (and those of an unknown one)."""
+        where, args = "project=? AND agent=?", [project.key, agent]
+        if session:
+            where, args = where + " AND session IN (?, '')", [*args, session]
         with self.db:
             if paths:
-                n = 0
-                for p in paths:
-                    n += self.db.execute("DELETE FROM claims WHERE project=? AND agent=? AND path=?",
-                                         (project.key, agent, _claim_path(p))).rowcount
-                return n
-            return self.db.execute("DELETE FROM claims WHERE project=? AND agent=?",
-                                   (project.key, agent)).rowcount
+                return sum(self.db.execute(f"DELETE FROM claims WHERE {where} AND path=?",
+                                           (*args, _claim_path(p))).rowcount for p in paths)
+            return self.db.execute(f"DELETE FROM claims WHERE {where}", args).rowcount
+
+    def release_session(self, session: str) -> int:
+        """Drop every claim an ended session still holds, in whichever projects it worked."""
+        if not session:
+            return 0
+        with self.db:
+            return self.db.execute("DELETE FROM claims WHERE session=?", (session,)).rowcount
 
     def active_claims(self, project: Project) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM claims WHERE project=? AND expires_at>? ORDER BY agent, path",
                                (project.key, time.time())).fetchall()
 
-    def claims_on(self, project: Project, rel: str, agent: str) -> list[sqlite3.Row]:
-        """Other agents' active claims that cover `rel` ('' = the whole project)."""
+    def claims_on(self, project: Project, rel: str, agent: str, session: str = "") -> list[sqlite3.Row]:
+        """Active claims of other agents and sessions that cover `rel` ('' = the whole project)."""
         rel = _claim_path(rel)
-        return [c for c in self.active_claims(project) if c["agent"] != agent and _overlaps(c["path"], rel)]
+        return [c for c in self.active_claims(project)
+                if not owns_claim(c, agent, session) and _overlaps(c["path"], rel)]
 
 
 def _retry(fn, attempts: int = 50):
@@ -2468,6 +2511,14 @@ def _claim_path(p: str) -> str:
     while p.startswith("./"):
         p = p[2:]
     return "" if p in ("", ".", "*") else p
+
+
+def owns_claim(claim, agent: str, session: str = "", same_agent=None) -> bool:
+    """Whether a claim is the caller's own. Two known session ids decide it; when either is unknown (a host
+    that gives none, a claim made by hand) the agent name does, compared with `same_agent` when given."""
+    if session and claim["session"]:
+        return claim["session"] == session
+    return same_agent(claim["agent"], agent) if same_agent else claim["agent"] == agent
 
 
 def _overlaps(a: str, b: str) -> bool:

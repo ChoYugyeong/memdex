@@ -311,7 +311,7 @@ still fail on rounding; see test_tax.py::test_half_cent."
   같은 세션의 두 번째 초안은 첫 번째를 대체합니다. 다른 세션의 초안은 건드리지 않으므로, 한 저장소에서 두
   세션이 일했다면 각자의 초안이 남습니다.
 - **무엇인지 밝힙니다.** 초안에는 `(auto)`와 "에이전트가 보증하지 않음"이 붙습니다. 완료가 아니라 증거를 알립니다.
-  claim은 해제하지 않고 만료되게 둡니다.
+  `SessionEnd`에서는 그 세션의 claim만 해제하고, 컴팩션에서는 그대로 둡니다.
 - **빼는 것.** 비밀처럼 보이는 경로(`.env`, 키)는 빼고, 인용문 안의 토큰 모양 문자열은 가립니다. 인용은 수백 자로
   자릅니다. 핸드오프는 공유·내보내기가 되는 노트이므로, 민감하다면 에이전트가 하는 말을 확인하세요.
   `MEMDEX_AUTO_HANDOFF=0`으로 끕니다.
@@ -334,7 +334,9 @@ memdex hook install
 ```
 
 `--exclusive`는 claim을 잠금으로 만듭니다. 그 경로에 대한 다른 에이전트의 claim이 거부되고, 잠금이 살아
-있는 동안 그들의 커밋도 거부됩니다. `--force`를 주면 잠금을 무시하고 기록하며, 상대에게 그 사실을 알립니다.
+있는 동안 그들의 커밋도 거부됩니다. 호스트가 세션 ID를 주면(Claude Code, Codex, DeepSeek Harness) 같은
+에이전트의 두 세션도 서로 다른 주인으로 봅니다. 내 다른 세션이 남긴 잠금은
+`memdex claim <경로> --release --force`로 풉니다. `--force`를 주면 잠금을 무시하고 기록하며, 상대에게 그 사실을 알립니다.
 모든 claim은 만료되므로 세션이 죽어도 영원히 잠기지 않습니다.
 
 `memdex hook install`은 `.git/hooks/pre-commit`에 `memdex hook pre-commit`을 부르는 작은 `sh` 스크립트를

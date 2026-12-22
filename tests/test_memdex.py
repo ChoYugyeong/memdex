@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from memdex import project as projects
 from memdex.mcp import handle
@@ -160,6 +161,14 @@ class AgentTests(Base):
 
 
 class LockTests(Base):
+    def setUp(self):
+        super().setUp()
+        # Run from a Claude shell, these sessions would carry that chat's id in every claim line.
+        hidden = {k: "" for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")}
+        patcher = mock.patch.dict(os.environ, hidden)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_exclusive_claim_refuses_and_is_refused(self):
         write(self.root, "src/store/db.py", "x = 1\n")
         a, b = self.session("claude"), self.session("deepseek")

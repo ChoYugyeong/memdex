@@ -400,7 +400,8 @@ def _draft(store: Store, project: Project, agent: str, seen: dict[str, Any], fil
     dirty, commits = _git_state(project, start)
     family = _family(agent)
     claimed = [c["path"] for c in store.active_claims(project)
-               if c["path"] and (c["agent"] == agent or _family(c["agent"]) == family)]
+               if c["path"] and (c["agent"] == agent or _family(c["agent"]) == family)
+             and (not session or c["session"] in ("", session))]
     tasks = [t for t in store.task_rows(project)
              if (t["owner"] == agent or t["owner"] in _kin(agent)) and t["status"] in OPEN_STATES]
     tasks.sort(key=lambda t: OPEN_STATES.index(t["status"]))

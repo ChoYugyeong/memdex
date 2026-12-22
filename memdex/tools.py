@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from . import embed, kensaku, keys, profile, scan, simhash, skills, team
 from . import project as projects
 from .project import Project
-from .store import (EMBED_SECONDS, MACHINE, MACHINE_KINDS, NOTE_KINDS, Store, _addressed_to, _overlaps, _SearchScope, _top_dir,
+from .store import (EMBED_SECONDS, MACHINE, MACHINE_KINDS, NOTE_KINDS, Store, _addressed_to, _overlaps, _SearchScope, _top_dir, owns_claim,
                     to_rel)
 
 # A brief is injected at session start, so it must be bounded even in a project
@@ -409,6 +409,21 @@ def is_dsh_agent(name: str) -> bool:
     return name in ("dsh", "deepseek") or name.startswith("dsh-")
 
 
+def host_session(agent: str) -> str:
+    """The id the host gave this process for its chat, or ''. Only the variables of the agent's own host
+    count: a Codex started from a Claude shell inherits Claude's."""
+    base = agent.lower().split("@")[0].split("/")[0]
+    if is_dsh_agent(base):
+        names = ("DSH_SESSION_ID",)
+    elif base in ("codex", "gpt"):
+        names = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
+    elif base in ("claude", "claude-code"):
+        names = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
+    else:
+        names = ()
+    return next((os.environ[n] for n in (*names, "MEMDEX_CONVERSATION_ID") if os.environ.get(n)), "")
+
+
 @dataclass
 class Session:
     store: Store
@@ -453,6 +468,11 @@ class Session:
         if "@" in who:
             return who
         return f"{who}@{Path(self.project.root).name}"
+
+    @property
+    def claim_session(self) -> str:
+        """Which session's claims are this caller's own ('' when the host does not say)."""
+        return self.conversation_id or host_session(self.agent)
 
     @property
     def route(self) -> Optional[str]:
@@ -550,7 +570,7 @@ class Session:
             self.store.register_route(self.project, self.route, self.agent, _task_text(task, 160),
                                       conversation_id=self.conversation_id)
         return render_brief(self.store, self.project, self.agent, home=self.home_dir,
-                            mailbox=mailbox, task=task, tools=self.listed)
+                            mailbox=mailbox, task=task, tools=self.listed, session=self.claim_session)
 
     def file_summary(self, path: str) -> str:
         info = self.store.file_info(self.project, path)
@@ -710,11 +730,11 @@ class Session:
     def _claim_warning(self, rel: str) -> str:
         """A line naming other agents who claimed this path, or '' — so an agent that reads a
         file before editing it learns about the claim without asking."""
-        others = self.store.claims_on(self.project, rel, self.agent)
+        others = self.store.claims_on(self.project, rel, self.agent, self.claim_session)
         if not others:
             return ""
         return "\n⚠ claimed by " + "; ".join(
-            f"{c['agent']} ({c['intent'] or 'editing'}, {minutes_left(c)}m left"
+            f"{claim_owner(c)} ({c['intent'] or 'editing'}, {minutes_left(c)}m left"
             f"{', exclusive' if c['exclusive'] else ''})" for c in others) + " — coordinate before editing."
 
     def remember(self, kind: str, title: str, body: str = "", files: Optional[list[str]] = None,
@@ -909,7 +929,7 @@ class Session:
             parts.append("Task status is in the local ledger; check project_brief before continuing.")
         title = clip(done.splitlines()[0] if done.strip() else "handoff", 80)
         nid = self.store.add_note(self.project, "handoff", title, "\n".join(parts), self.agent, files)
-        released = self.store.release(self.project, self.agent)
+        released = self.store.release(self.project, self.agent, session=self.claim_session)
         tail = (f" Released {released} claim(s)." if released else "") + self._outside(files)
         if not next.strip():
             # An open loop with no plan is what the next session re-discovers (Zeigarnik; Masicampo &
@@ -1095,7 +1115,8 @@ class Session:
               release: bool = False, exclusive: bool = False, force: bool = False,
               refresh: bool = False) -> str:
         if release:
-            n = self.store.release(self.project, self.agent, paths)
+            # force: also what other sessions of this agent hold, for one that died with its lock.
+            n = self.store.release(self.project, self.agent, paths, "" if force else self.claim_session)
             return f"released {n} claim(s)."
         if not paths:
             return render_claims(self.store.active_claims(self.project)) or "no active claims."
@@ -1110,15 +1131,17 @@ class Session:
             return (f"no path inside this project ({', '.join(outside[:3])}); "
                     f"claims are project-relative, e.g. src/store.py, or '.' for the whole project")
         res = self.store.claim(self.project, self.agent, inside, intent, int(minutes),
-                               bool(exclusive), bool(force), bool(refresh))
+                               bool(exclusive), bool(force), bool(refresh), session=self.claim_session)
         if refresh and not res.granted:
             return ("✗ nothing to refresh: you hold no claim on "
                     f"{', '.join(p or 'the whole project' for p in inside)}.")
         if not res.granted:
             why = ("your exclusive claim overlaps other agents' claims" if exclusive
                    else "another agent holds an exclusive claim here")
+            own = any(c["agent"] == self.agent for c in res.blocking)
             return (f"✗ not claimed: {why}:\n{render_claims(res.blocking)}\n"
-                    "Wait for it to expire, agree via post/inbox, or claim again with force=true.")
+                    "Wait for it to expire, agree via post/inbox, or claim again with force=true."
+                    + (f"\n{OTHER_SESSION}" if own else ""))
         what = "the whole project" if "" in inside else f"{len(inside)} path(s)"
         verb = "refreshed the claim on" if refresh else "claimed"
         msg = f"{verb} {what} for {int(minutes)} min (token {res.token})" + \
@@ -1349,12 +1372,20 @@ class Session:
         ]
 
 
+OTHER_SESSION = ("That is another session of your agent. If it is gone, or was yours before /clear, drop its lock: "
+                 "memdex claim <path> --release --force")
+
+
 def minutes_left(claim) -> int:
     return max(0, int((claim["expires_at"] - time.time()) // 60))
 
 
+def claim_owner(claim) -> str:
+    return claim["agent"] + (f" [session {claim['session'][:8]}]" if claim["session"] else "")
+
+
 def render_claims(rows) -> str:
-    return "\n".join(f"- {c['agent']}: {c['path'] or '(whole project)'} — {c['intent'] or 'editing'} "
+    return "\n".join(f"- {claim_owner(c)}: {c['path'] or '(whole project)'} — {c['intent'] or 'editing'} "
                      f"({minutes_left(c)}m left{', exclusive' if c['exclusive'] else ''})" for c in rows)
 
 
@@ -1626,7 +1657,7 @@ def tool_notes_line(store: Store, about: str = "", limit: int = TOOL_NOTES) -> s
 
 def render_brief(store: Store, project: Project, agent: str, max_chars: int = BRIEF_CHARS,
                  home: Optional[str] = None, mailbox: Optional[str] = None, task: str = "",
-                 tools: Optional[frozenset] = None) -> str:
+                 tools: Optional[frozenset] = None, session: str = "") -> str:
     """The session-start brief, laid out for how a model reads a context window.
 
     Head: what blocks you now (messages, other agents' locks), the pinned facts, and the open loop
@@ -1671,13 +1702,15 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
     if seats:
         head.append(seats)
     head.extend(profile.brief_lines(store.db, project.key))
-    claims = [c for c in store.active_claims(project) if c["agent"] != agent]
+    active = store.active_claims(project)
+    claims = [c for c in active if not owns_claim(c, agent, session)]
+    own_paths = [c["path"] for c in active if owns_claim(c, agent, session) and c["path"]]
     if claims:
         head.append("other agents are editing:\n" + render_claims(claims))
         locked = [c for c in claims if c["exclusive"]]
         if locked:
             head.append("locked — do not edit without asking: " + ", ".join(
-                f"{c['path'] or '(whole project)'} ({c['agent']})" for c in locked))
+                f"{c['path'] or '(whole project)'} ({claim_owner(c)})" for c in locked))
     pinned = store.pinned_notes(project)
     pinned_ids: set = set()
     if pinned:
@@ -1744,7 +1777,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         # Files that moved under you since the index was last refreshed — by you or by another
         # session on this checkout — and who claims them, so the next edit does not clobber anyone.
         def tag(p: str) -> str:
-            owners = sorted({c["agent"] for c in claims if _overlaps(c["path"], p)})
+            owners = sorted({claim_owner(c) for c in claims if _overlaps(c["path"], p)})
             return f"{p} (claimed by {', '.join(owners)})" if owners else p
         shown = [tag(p) for p in changed[:8]]
         more = f" +{st['changed'] - len(shown)} more" if st["changed"] > len(shown) else ""
@@ -1756,7 +1789,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
     # this agent holds a claim on. Notes about those are worth more than equally accessible notes about
     # files nobody is looking at.
     seeds = {p for p in (st.get("changed_paths") or [])}
-    seeds |= {c["path"] for c in store.active_claims(project) if c["agent"] == agent and c["path"]}
+    seeds |= set(own_paths)
     general = () if task else (("decision", "decisions", 6, 4), ("todo", "todo", 5, 3))
     for kind, label, n, prio in general:
         # Ask for more than fit, then keep the six that are both accessible and about different files.
@@ -1806,8 +1839,7 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
         if unknown:
             parts.append("recommended but not in the registry: " + ", ".join(unknown) + " → skills(action=scan)")
         middle.append((2, " · ".join(parts)))
-    suggest_paths = list(st.get("changed_paths") or []) + [
-        c["path"] for c in store.active_claims(project) if c["agent"] == agent and c["path"]]
+    suggest_paths = list(st.get("changed_paths") or []) + own_paths
     # The task and the Next line are sentences, not paths: as paths their words were cut at the first
     # "/" or "." and every remaining word counted as a file name.
     suggest_text = next_line[:200]

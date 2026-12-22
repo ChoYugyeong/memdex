@@ -21,8 +21,9 @@ from . import doctor as doctor_mod
 from . import maintenance
 from . import project as projects
 from . import skills as skills_mod
-from .store import COLD, Store, activation, default_path
-from .tools import BRIEF_CHARS, Session, ago, is_dsh_agent, render_brief, render_claims, _split_handoff
+from .store import COLD, Store, activation, default_path, owns_claim
+from .tools import (BRIEF_CHARS, OTHER_SESSION, Session, ago, claim_owner, is_dsh_agent, render_brief, render_claims,
+                    _split_handoff)
 
 
 def _session(args) -> Session:
@@ -80,7 +81,8 @@ def cmd_brief(args) -> int:
     if args.task and s.route:
         s.store.register_route(s.project, s.route, s.agent, args.task, conversation_id=s.conversation_id)
     print(render_brief(s.store, s.project, s.agent, max_chars=args.max_chars, home=s.home_dir,
-                       mailbox=s.chat_mailbox() if s.route else None, task=args.task))
+                       mailbox=s.chat_mailbox() if s.route else None, task=args.task,
+                       session=s.claim_session))
     return 0
 
 
@@ -260,7 +262,7 @@ def cmd_whoami(args) -> int:
         first = (nxt.splitlines() or [""])[0]
         lines.append(f"last handoff #{h['id']} ({h['author']}, {ago(h['created_at'])}):"
                      + (f" Next: {first[:160]}" if first else ""))
-    mine = [c for c in s.store.active_claims(s.project) if c["agent"] == s.agent]
+    mine = [c for c in s.store.active_claims(s.project) if owns_claim(c, s.agent, s.claim_session)]
     lines.append("your claims: " + (render_claims(mine) if mine else "none"))
     if s.route:
         lines.append(f"chat address: {s.route}")
@@ -829,7 +831,8 @@ def hook_pre_commit(session, args) -> int:
     staged = [p for p in _git(session.project, "diff", "--cached", "--name-only").splitlines() if p.strip()]
     if not staged:
         return 0
-    claims = [c for c in session.store.active_claims(session.project) if c["agent"] != session.agent]
+    claims = [c for c in session.store.active_claims(session.project)
+              if not owns_claim(c, session.agent, session.claim_session)]
     locks, advisory = [], []
     for c in claims:
         for path in staged:
@@ -838,12 +841,12 @@ def hook_pre_commit(session, args) -> int:
                 (locks if c["exclusive"] else advisory).append(entry)
                 break
     for path, c in advisory:
-        print(f"memdex: note — {path} is claimed (advisory) by {c['agent']} "
+        print(f"memdex: note — {path} is claimed (advisory) by {claim_owner(c)} "
               f"({c['intent'] or 'editing'}, {max(0, int((c['expires_at'] - time.time()) // 60))}m left)")
     if locks:
         print("memdex: commit blocked — these staged files are locked by another agent:")
         for path, c in locks:
-            print(f"  {path}  ←  {c['agent']} ({c['intent'] or 'editing'}, "
+            print(f"  {path}  ←  {claim_owner(c)} ({c['intent'] or 'editing'}, "
                   f"{max(0, int((c['expires_at'] - time.time()) // 60))}m left)")
         print("wait for the lock to expire, drop it with `memdex claim --release --agent <them>`, "
               "or commit with MEMDEX_ALLOW_LOCK=1 if you know it is stale.")
@@ -955,16 +958,18 @@ def hook_pre_edit(session, args, payload: dict) -> int:
     # claimed the file under its own: that lock is this session's, not another agent's.
     from .autohandoff import same_program
     others = [c for c in session.store.active_claims(session.project)
-              if not same_program(c["agent"], session.agent)]
+              if not owns_claim(c, session.agent, session.claim_session, same_program)]
     locked = [c for c in others if c["exclusive"] and _overlaps(c["path"], rel)]
     advisory = [c for c in others if not c["exclusive"] and _overlaps(c["path"], rel)]
     if locked:
-        owners = ", ".join(f"{c['agent']} ({c['intent'] or 'editing'}, "
+        owners = ", ".join(f"{claim_owner(c)} ({c['intent'] or 'editing'}, "
                            f"{max(0, int((c['expires_at'] - time.time()) // 60))}m left)" for c in locked)
         print(f"blocked: locked by {owners} — post to them or claim --force", file=sys.stderr)
+        if any(same_program(c["agent"], session.agent) for c in locked):
+            print(OTHER_SESSION, file=sys.stderr)
         return 2
     for c in advisory:
-        print(f"memdex: note — {rel} is claimed (advisory) by {c['agent']} "
+        print(f"memdex: note — {rel} is claimed (advisory) by {claim_owner(c)} "
               f"({c['intent'] or 'editing'}, {max(0, int((c['expires_at'] - time.time()) // 60))}m left)")
     # Compare-and-swap on our own exclusive lock: the lock says "I am the one editing this", so an edit
     # computed from a stale read would overwrite whatever moved underneath it. Refuse, and say how to
@@ -972,6 +977,8 @@ def hook_pre_edit(session, args, payload: dict) -> int:
     for c in session.store.active_claims(session.project):
         if not same_program(c["agent"], session.agent) or not c["exclusive"] or not c["sha"]:
             continue
+        if not owns_claim(c, session.agent, session.claim_session, same_program):
+            continue  # another session's lock, already forced past or reported above
         if not _overlaps(c["path"], rel):
             continue
         current = session.store.claim_sha(session.project, rel)
@@ -1058,6 +1065,15 @@ def hook_session_end(session, payload: dict) -> int:
                                             session=chat if isinstance(chat, str) else ""))
     except Exception as exc:  # noqa: BLE001 - a hook reports, never raises
         print(f"memdex: auto handoff skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+    # The session is over, so its locks must not hold up the next one. PreCompact runs this hook too, and
+    # there the session goes on.
+    if payload.get("hook_event_name") == "SessionEnd" and session.conversation_id:
+        try:
+            released = session.store.release_session(session.conversation_id)
+            if released:
+                print(f"memdex: released {released} claim(s) of the ended session")
+        except Exception as exc:  # noqa: BLE001 - as above
+            print(f"memdex: claims not released ({type(exc).__name__}: {exc})", file=sys.stderr)
     return 0
 
 
@@ -1100,8 +1116,11 @@ def cmd_hook(args) -> int:
         if cfg:
             args.agent = cfg
     s = _session(args)
+    chat = payload.get("session_id")
+    if isinstance(chat, str) and chat.strip():
+        s.conversation_id = chat  # the session the host is asking about, whatever the environment says
     if args.event == "session-start":
-        print(render_brief(s.store, s.project, s.agent, max_chars=args.max_chars))
+        print(render_brief(s.store, s.project, s.agent, max_chars=args.max_chars, session=s.claim_session))
         print("(memdex MCP tools: file_summary before reading files, remember/handoff to save.)")
         _start_auto_backup(s.store.path)
         return 0
@@ -1609,7 +1628,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--release", action="store_true")
     sp.add_argument("--exclusive", action="store_true",
                     help="lock: refused if another agent is on the path, and refuses their claims")
-    sp.add_argument("--force", action="store_true", help="record the claim even if a lock overlaps it")
+    sp.add_argument("--force", action="store_true", help="record the claim even if a lock overlaps it; with --release, also drop what other "
+                         "sessions of this agent hold")
     sp.add_argument("--refresh", action="store_true",
                     help="re-stamp a claim you already hold (new fencing token, current file sha)")
     sp = add("hook", cmd_hook, "hook entry points (session-start, pre-edit, session-end, pre-commit, install)")

@@ -5,6 +5,16 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A lock belongs to a session, not to an agent name.** Two Claude sessions in one checkout are both
+  `claude@repo`, so the second one's `claim --exclusive` succeeded, replaced the first one's row, its edits
+  passed the pre-edit hook, and its `handoff` released the other's locks. Claims now record the host's
+  session id (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `DSH_SESSION_ID`, the MCP per-call id, or
+  `session_id` in a hook's input) and sessions refuse each other as agents do. Without an id on either side
+  the agent name still decides. `handoff` and `claim --release` drop only the session's own claims;
+  `--release --force` also drops those of the agent's other sessions, and the SessionEnd hook drops the
+  ended session's. Schema v18: a memdex server started before the upgrade must be restarted.
+
 ### Added
 - **Tool notes: what was learnt about an app or a site stays learnt.** How a browser, a CLI or a website
   behaves on this machine was found out in whatever project the agent stood in and left there, in a handoff

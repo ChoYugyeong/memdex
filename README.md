@@ -320,7 +320,7 @@ still fail on rounding; see test_tax.py::test_half_cent."
   leaves nothing. A second draft in the same session replaces the first; another session's draft is left
   alone, so two sessions in one repository each keep theirs.
 - **It says what it is.** The draft is marked `(auto)` and "not vouched for by the agent": it reports
-  evidence, not completion. Claims are left to expire rather than released.
+  evidence, not completion. A `SessionEnd` releases that session's own claims; a compaction does not.
 - **What stays out.** Paths that look like secrets (`.env`, keys) are dropped, and token-shaped strings in
   the quoted text are redacted. The quotes are clipped to a few hundred characters. A handoff is a shared,
   exportable note, so review what your agents say if that matters; `MEMDEX_AUTO_HANDOFF=0` turns it off.
@@ -343,7 +343,9 @@ memdex hook install
 ```
 
 `--exclusive` makes the claim a lock: another agent's claim on that path is refused, and their commits are
-refused while it is live. `--force` records the claim anyway and tells them why. Every claim expires, so a
+refused while it is live. Two sessions of the same agent count as two holders when the host gives a session id
+(Claude Code, Codex and DeepSeek Harness do); `memdex claim <path> --release --force` drops a lock left by
+another session of yours. `--force` records the claim anyway and tells them why. Every claim expires, so a
 session that dies cannot lock you out forever.
 
 `memdex hook install` writes `.git/hooks/pre-commit` (a small `sh` script that calls `memdex hook pre-commit`);
