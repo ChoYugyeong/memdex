@@ -38,7 +38,7 @@ Changelog = "https://github.com/ChoYugyeong/memdex/blob/master/CHANGELOG.md"
 Issues = "https://github.com/ChoYugyeong/memdex/issues"
 
 [project.scripts]
-memdex = "memdex.cli:main"
+memdex = "memdex.prehook:main"
 
 [project.gui-scripts]
 memdex-studio = "memdex.desktop:main"

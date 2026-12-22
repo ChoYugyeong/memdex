@@ -19,8 +19,10 @@ from . import __version__
 from . import board
 from . import doctor as doctor_mod
 from . import maintenance
+from . import prehook
 from . import project as projects
 from . import skills as skills_mod
+from .prehook import EDIT_TOOLS, SHELL_TOOLS
 from .store import COLD, Store, activation, default_path, owns_claim
 from .tools import (BRIEF_CHARS, OTHER_SESSION, Session, ago, claim_owner, is_dsh_agent, render_brief, render_claims,
                     _split_handoff)
@@ -904,90 +906,127 @@ def _hook_payload() -> dict:
     A pre-commit hook inherits git's stdin, which can be an open pipe that stays open for the whole
     commit — reading it there blocks the commit (and `unittest discover`) forever.
     """
-    if sys.stdin.isatty():
-        return {}
-    try:
-        # Hosts send UTF-8. Text-mode stdin would decode it with the console code page (cp949, cp1252...),
-        # which turns a non-ASCII folder name in `cwd` or `transcript_path` into a path that does not exist.
-        binary = getattr(sys.stdin, "buffer", None)
-        if binary is not None:
-            data = binary.read()
-            try:
-                raw = data.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                raw = data.decode(sys.stdin.encoding or "utf-8", "replace")
-        else:
-            raw = sys.stdin.read()
-    except (OSError, ValueError):
-        return {}
-    if not raw.strip():
-        return {}
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
+    return prehook.take_payload()
 
 
-EDIT_TOOLS = {"edit", "write", "multiedit", "notebookedit", "str_replace_editor", "apply_patch", "patch"}
+def _hook_rel(project, base: str, raw: str) -> Optional[str]:
+    """Project-relative path of a hook's target ('' = the project folder itself), None when outside."""
+    from .store import to_rel
+    raw = raw.strip().strip('"')
+    full = raw if os.path.isabs(raw) else os.path.join(base, raw)
+    rel = to_rel(project, full)
+    if rel is None and os.path.normcase(os.path.realpath(full)) == os.path.normcase(os.path.realpath(project.root)):
+        return ""
+    return rel
+
+
+def _hook_targets(project, payload: dict) -> tuple:
+    """(paths the call writes, whole-tree commands it runs, whether it is a shell call)."""
+    from . import shellwrites
+    tool = str(payload.get("tool_name") or "").strip().lower()
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return [], [], False
+    cwd = payload.get("cwd")
+    base = cwd if isinstance(cwd, str) and os.path.isdir(cwd) else project.root
+    raw, tree, shell = [], [], tool in SHELL_TOOLS
+    if shell:
+        folder = tool_input.get("dir_path") or tool_input.get("workdir")  # Gemini CLI, Codex
+        if isinstance(folder, str) and folder.strip():
+            base = folder if os.path.isabs(folder) else os.path.join(project.root, folder)
+        found = shellwrites.writes(prehook.shell_command(tool_input), base)
+        raw, tree = found.paths, found.tree
+    elif not tool or tool in EDIT_TOOLS:
+        for key in ("file_path", "path", "notebook_path"):
+            if isinstance(tool_input.get(key), str):
+                raw.append(tool_input[key])
+        for key in ("command", "patch", "input"):  # Codex apply_patch: one envelope, several files
+            if isinstance(tool_input.get(key), str):
+                raw.extend(shellwrites.patch_paths(tool_input[key]))
+    rels = []
+    for path in raw:
+        rel = _hook_rel(project, base, path) if path.strip() else None
+        if rel is not None and rel not in rels:
+            rels.append(rel)
+    return rels, tree, shell
+
+
+def _claim_covers(claimed: str, rel: str) -> bool:
+    """Whether a write to `rel` (a path, or a glob as typed in a shell) touches a claimed path."""
+    from .store import _overlaps
+    if not re.search(r"[*?\[]", rel):
+        return _overlaps(claimed, rel)
+    import fnmatch
+    literal = rel[:re.search(r"[*?\[]", rel).start()].rpartition("/")[0]
+    return (not claimed or fnmatch.fnmatchcase(claimed, rel) or fnmatch.fnmatchcase(claimed, rel + "/*")
+            or bool(literal) and (literal == claimed or literal.startswith(claimed + "/")))
 
 
 def hook_pre_edit(session, args, payload: dict) -> int:
-    """Claude Code PreToolUse: refuse an edit to a file another agent holds an exclusive claim on.
+    """Before a host's tool call: refuse a write to a file another agent holds an exclusive claim on.
 
-    Exit 2 is what Claude Code treats as "blocked"; the stderr text is shown to the model, so it can post to
-    the lock owner or pick another file. An advisory claim only prints a note (exit 0).
+    Claude Code (PreToolUse), Codex (PreToolUse) and Gemini CLI (BeforeTool) all send the call as JSON on
+    stdin and take exit 2 as "blocked", with stderr shown to the model, so it can post to the lock owner or
+    pick another file. An edit tool names its file; a shell command is read for the files it writes
+    (see shellwrites). An advisory claim only prints a note (exit 0).
     """
-    from .store import _overlaps, to_rel
-    tool = str(payload.get("tool_name") or "").strip()
-    if tool and tool.lower() not in EDIT_TOOLS:
-        return 0
-    tool_input = payload.get("tool_input") or {}
-    if not isinstance(tool_input, dict):
-        return 0
-    raw_path = tool_input.get("file_path") or tool_input.get("path") or ""
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        return 0
-    rel = to_rel(session.project, raw_path)
-    if not rel:
-        return 0  # outside this checkout: memdex has no opinion
+    rels, tree, shell = _hook_targets(session.project, payload)
+    if not rels and not tree:
+        return 0  # nothing written, or outside this checkout: memdex has no opinion
     if os.environ.get("MEMDEX_ALLOW_LOCK"):
         print("memdex: MEMDEX_ALLOW_LOCK is set, locks ignored for this edit", file=sys.stderr)
         return 0
     # The hook runs under the name it was installed with and the same program's MCP client may have
     # claimed the file under its own: that lock is this session's, not another agent's.
     from .autohandoff import same_program
-    others = [c for c in session.store.active_claims(session.project)
-              if not owns_claim(c, session.agent, session.claim_session, same_program)]
-    locked = [c for c in others if c["exclusive"] and _overlaps(c["path"], rel)]
-    advisory = [c for c in others if not c["exclusive"] and _overlaps(c["path"], rel)]
+    claims = session.store.active_claims(session.project)
+    others = [c for c in claims if not owns_claim(c, session.agent, session.claim_session, same_program)]
+    hit = {id(c): next((r for r in rels if _claim_covers(c["path"], r)), None) for c in others}
+    locked = [c for c in others if c["exclusive"] and hit[id(c)] is not None]
+    command = ""
+    if tree and not locked:
+        # `git stash` or `git reset --hard` names no file: it is a write to a locked file only when that
+        # file has changes to lose.
+        locked = [c for c in others if c["exclusive"]
+                  and _git(session.project, "status", "--porcelain", "--", c["path"] or ".")]
+        command = tree[0] if locked else ""
     if locked:
-        owners = ", ".join(f"{claim_owner(c)} ({c['intent'] or 'editing'}, "
-                           f"{max(0, int((c['expires_at'] - time.time()) // 60))}m left)" for c in locked)
-        print(f"blocked: locked by {owners} — post to them or claim --force", file=sys.stderr)
+        left = lambda c: max(0, int((c["expires_at"] - time.time()) // 60))
+        owners = ", ".join(f"{claim_owner(c)} ({c['intent'] or 'editing'}, {left(c)}m left)" for c in locked)
+        what = ""
+        if command:
+            what = f" ({command} would discard changes in {', '.join(c['path'] or 'the project' for c in locked)})"
+        elif shell:
+            what = f" (this command writes {', '.join(sorted({hit[id(c)] or c['path'] or 'the project' for c in locked}))})"
+        print(f"blocked: locked by {owners} — post to them or claim --force{what}", file=sys.stderr)
         if any(same_program(c["agent"], session.agent) for c in locked):
             print(OTHER_SESSION, file=sys.stderr)
         return 2
-    for c in advisory:
-        print(f"memdex: note — {rel} is claimed (advisory) by {claim_owner(c)} "
-              f"({c['intent'] or 'editing'}, {max(0, int((c['expires_at'] - time.time()) // 60))}m left)")
+    for c in others:
+        if not c["exclusive"] and hit[id(c)] is not None:
+            print(f"memdex: note — {hit[id(c)] or 'the project'} is claimed (advisory) by {claim_owner(c)} "
+                  f"({c['intent'] or 'editing'}, {max(0, int((c['expires_at'] - time.time()) // 60))}m left)",
+                  file=sys.stderr if shell else sys.stdout)
+    if shell:
+        return 0
     # Compare-and-swap on our own exclusive lock: the lock says "I am the one editing this", so an edit
     # computed from a stale read would overwrite whatever moved underneath it. Refuse, and say how to
     # prove the re-read (`claim --refresh`), rather than write blind.
-    for c in session.store.active_claims(session.project):
+    for c in claims:
         if not same_program(c["agent"], session.agent) or not c["exclusive"] or not c["sha"]:
             continue
         if not owns_claim(c, session.agent, session.claim_session, same_program):
             continue  # another session's lock, already forced past or reported above
-        if not _overlaps(c["path"], rel):
-            continue
-        current = session.store.claim_sha(session.project, rel)
-        if current and current != c["sha"]:
-            print(f"blocked: {rel} changed since you claimed it (token {c['token']}, "
-                  f"sha {c['sha'][:8]} → {current[:8]}). Re-read the file, then re-stamp the lock:\n"
-                  f"  memdex claim {rel} --exclusive --refresh",
-                  file=sys.stderr)
-            return 2
+        for rel in rels:
+            if not _claim_covers(c["path"], rel):
+                continue
+            current = session.store.claim_sha(session.project, rel)
+            if current and current != c["sha"]:
+                print(f"blocked: {rel} changed since you claimed it (token {c['token']}, "
+                      f"sha {c['sha'][:8]} → {current[:8]}). Re-read the file, then re-stamp the lock:\n"
+                      f"  memdex claim {rel} --exclusive --refresh",
+                      file=sys.stderr)
+                return 2
     return 0
 
 
@@ -997,9 +1036,12 @@ def _claude_settings_path(session, project: bool) -> str:
     return os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
 
 
+CLAUDE_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"
+
+
 def hook_install_claude(session, args) -> int:
-    """Merge memdex's Claude Code hooks into settings.json: the PreToolUse lock check for
-    Edit/Write/MultiEdit, and the SessionEnd/PreCompact handoff draft."""
+    """Merge memdex's Claude Code hooks into settings.json: the PreToolUse lock check for the edit and
+    shell tools, and the SessionEnd/PreCompact handoff draft."""
     target = _claude_settings_path(session, bool(getattr(args, "project", False)))
     exe = shutil.which("memdex")
     runner = '"{0}"'.format(exe.replace(os.sep, "/")) if exe else \
@@ -1021,7 +1063,7 @@ def hook_install_claude(session, args) -> int:
         print(f"{target}: hooks is not an object; not touching it")
         return 1
     # (event, matcher, the text that identifies memdex's own entry)
-    wanted = [("PreToolUse", "Edit|Write|MultiEdit", "hook pre-edit"),
+    wanted = [("PreToolUse", CLAUDE_MATCHER, "hook pre-edit"),
               ("SessionEnd", None, "hook session-end"),
               ("PreCompact", None, "hook session-end")]
     added = []
@@ -1030,8 +1072,14 @@ def hook_install_claude(session, args) -> int:
         if not isinstance(entries, list):
             print(f"{target}: hooks.{event} is not a list; not touching it")
             return 1
-        if any(marker in str((hook or {}).get("command", ""))
-               for entry in entries for hook in ((entry or {}).get("hooks") or [])):
+        mine = [entry for entry in entries if isinstance(entry, dict) and any(
+            marker in str((hook or {}).get("command", "")) for hook in (entry.get("hooks") or []))]
+        if mine:
+            # An install from before the shell tools were checked: widen its matcher, keep its command.
+            for entry in mine:
+                if matcher and entry.get("matcher") == "Edit|Write|MultiEdit":
+                    entry["matcher"] = matcher
+                    added.append(f"{event} {matcher}")
             continue
         entry = {"hooks": [{"type": "command", "command": f"{runner} {marker} --agent {agent}"}]}
         if matcher:
@@ -1049,6 +1097,68 @@ def hook_install_claude(session, args) -> int:
         f.write("\n")
     backup = f" (backup: {target}.bak)" if os.path.exists(target + ".bak") else ""
     print(f"installed {', '.join(added)} hook(s) in {target}{backup}")
+    return 0
+
+
+def _hook_runner(powershell: bool = False) -> str:
+    """How a host's hook entry starts memdex: the installed command, or this interpreter."""
+    exe = shutil.which("memdex")
+    path, tail = (exe, "") if exe else (sys.executable, " -m memdex")
+    path = path.replace(os.sep, "/")
+    if " " not in path:
+        return path + tail
+    # Gemini CLI runs hook commands through PowerShell on Windows, where a quoted path needs `&`.
+    return ('& ' if powershell else '') + f'"{path}"' + tail
+
+
+def hook_install_host(session, args, host: str) -> int:
+    """Add the pre-edit lock check to Codex's hooks.json or Gemini CLI's settings.json, keeping what is there."""
+    home = os.path.expanduser("~")
+    if host == "codex":
+        folder = os.path.join(session.project.root, ".codex") if args.project else \
+            os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
+        # Codex names shell calls Bash and offers Edit and Write as aliases of apply_patch.
+        target, event, matcher = os.path.join(folder, "hooks.json"), "PreToolUse", "Bash|apply_patch|Edit|Write"
+        hook = {"type": "command", "command": f"{_hook_runner()} hook pre-edit --agent codex", "timeout": 30}
+    else:
+        folder = os.path.join(session.project.root if args.project else home, ".gemini")
+        target, event, matcher = (os.path.join(folder, "settings.json"), "BeforeTool",
+                                  "^(write_file|replace|run_shell_command)$")
+        hook = {"name": "memdex-lock", "type": "command", "timeout": 30000,
+                "command": f"{_hook_runner(os.name == 'nt')} hook pre-edit --agent gemini"}
+    settings = {}
+    if os.path.exists(target):
+        try:
+            with open(target, "r", encoding="utf-8-sig") as f:
+                settings = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"{target} is not readable JSON ({e}); not touching it")
+            return 1
+        if not isinstance(settings, dict):
+            print(f"{target} does not contain a JSON object; not touching it")
+            return 1
+    hooks = settings.setdefault("hooks", {})
+    entries = hooks.setdefault(event, []) if isinstance(hooks, dict) else None
+    if not isinstance(entries, list):
+        print(f"{target}: hooks.{event} is not a list; not touching it")
+        return 1
+    if any("hook pre-edit" in str((h or {}).get("command", ""))
+           for entry in entries if isinstance(entry, dict) for h in (entry.get("hooks") or [])
+           if isinstance(h, dict)):
+        print(f"already installed in {target}")
+        return 0
+    entries.append({"matcher": matcher, "hooks": [hook]})  # appended: Codex keys its trust records by position
+    backup = ""
+    if os.path.exists(target):
+        shutil.copyfile(target, target + ".bak")
+        backup = f" (backup: {target}.bak)"
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(settings, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    print(f"installed {event} {matcher} hook in {target}{backup}")
+    print("Codex skips a new hook until you review it: run /hooks in Codex and trust it." if host == "codex"
+          else "Gemini CLI runs hooks only in a trusted folder.")
     return 0
 
 
@@ -1134,7 +1244,10 @@ def cmd_hook(args) -> int:
             return 0
         return hook_pre_commit(s, args)
     if args.event == "install":
-        return hook_install_claude(s, args) if getattr(args, "claude", False) else hook_install(s, args)
+        hosts = [h for h in ("claude", "codex", "gemini") if getattr(args, h, False)]
+        if not hosts:
+            return hook_install(s, args)
+        return max(hook_install_claude(s, args) if h == "claude" else hook_install_host(s, args, h) for h in hosts)
     print(f"unknown hook event: {args.event}")
     return 2
 
@@ -1208,10 +1321,11 @@ claude mcp add memdex --scope user -e MEMDEX_AGENT={agent} -- {exe} serve
 # Claude Code SessionStart hook (~/.claude/settings.json): injects the brief automatically
 {json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"{exe} hook session-start --agent {agent}"}]}]}}, indent=2)}
 
-# Claude Code PreToolUse hook: refuse an edit to a file another agent has locked (exit 2 = blocked)
+# Claude Code PreToolUse hook: refuse an edit or a shell write to a file another agent has locked (exit 2 = blocked)
 #   memdex hook install --claude          writes this into ~/.claude/settings.json
 #   memdex hook install --claude --project writes it into ./.claude/settings.json
-{json.dumps({"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": f"{exe} hook pre-edit --agent {agent}"}]}]}}, indent=2)}
+#   memdex hook install --codex / --gemini  add the same check to ~/.codex/hooks.json / ~/.gemini/settings.json
+{json.dumps({"hooks": {"PreToolUse": [{"matcher": CLAUDE_MATCHER, "hooks": [{"type": "command", "command": f"{exe} hook pre-edit --agent {agent}"}]}]}}, indent=2)}
 
 # Claude Code SessionEnd / PreCompact hooks: draft a handoff from evidence when the agent left none
 #   (`memdex hook install --claude` writes these too; any agent can run `memdex handoff --auto` instead)
@@ -1640,7 +1754,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     sp.add_argument("--claude", action="store_true",
                     help="install: write the edit-lock and handoff-draft hooks into Claude Code's "
                          "settings.json instead of git")
-    sp.add_argument("--project", action="store_true", help="install --claude: write .claude/settings.json here")
+    sp.add_argument("--codex", action="store_true",
+                    help="install: add the edit-lock hook to Codex's hooks.json (~/.codex or $CODEX_HOME)")
+    sp.add_argument("--gemini", action="store_true",
+                    help="install: add the edit-lock hook to Gemini CLI's ~/.gemini/settings.json")
+    sp.add_argument("--project", action="store_true",
+                    help="install --claude/--codex/--gemini: write the host's settings file in this project")
     sp = add("export", cmd_export, "export notes as Markdown, or as sync files with --sync")
     sp.add_argument("--out", default=None)
     sp.add_argument("--sync", default=None, metavar="DIR",

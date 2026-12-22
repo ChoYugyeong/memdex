@@ -16,6 +16,22 @@ All notable changes to memdex are listed here. The format follows
   ended session's. Schema v18: a memdex server started before the upgrade must be restarted.
 
 ### Added
+- **The lock check covers the shell, Codex and Gemini CLI.** The pre-edit hook looked at Claude Code's
+  `Edit`, `Write` and `MultiEdit` only, so `echo x > a.py`, `sed -i`, `Set-Content`, `rm` or
+  `git checkout -- a.py` went straight through a lock, and so did every edit made by Codex or Gemini CLI.
+  The hook now reads a shell command for the files its text says it writes (redirections, the file commands
+  of sh, PowerShell and cmd, in-place editors, formatters, git subcommands that rewrite the tree, commands
+  nested in `bash -c` or `powershell -Command`) and refuses one that touches another session's exclusive
+  claim; a command it does not recognise is taken to read. It also checks `NotebookEdit`, every file in a
+  Codex `apply_patch`, and Gemini CLI's `write_file`, `replace` and `run_shell_command`.
+  `memdex hook install --codex` and `--gemini` add it to `~/.codex/hooks.json` and
+  `~/.gemini/settings.json` beside the hooks already there, and `--claude` widens the matcher of an
+  earlier install. Not seen: paths built at run time, `xargs`, and what a script writes; the README lists
+  them. Codex asks you to trust a new hook once (`/hooks`).
+- **The pre-edit hook is quick when there is nothing to check.** It now runs before every shell command,
+  and loading the whole CLI for that took about a second on a slow machine. With no live claim in the
+  project, or a command that only reads, it answers from a small module without loading the rest (about
+  0.2 s against 0.9 s on the author's machine). The `memdex` command now starts at `memdex.prehook:main`.
 - **Tool notes: what was learnt about an app or a site stays learnt.** How a browser, a CLI or a website
   behaves on this machine was found out in whatever project the agent stood in and left there, in a handoff
   that the next session of another project never read; of 158 notes on the author's machine 144 were

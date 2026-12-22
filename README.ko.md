@@ -353,28 +353,51 @@ memdex: commit blocked — these staged files are locked by another agent:
 교체합니다.
 
 그런데 커밋 시점은 늦습니다. 그때는 이미 파일이 바뀐 뒤니까요. 도구 실행 전 훅이 있는 하네스라면 **편집
-자체를** 막을 수 있습니다. Claude Code는 `PreToolUse` 훅을 제공합니다.
+자체를** 막을 수 있습니다. Claude Code와 Codex는 `PreToolUse`, Gemini CLI는 `BeforeTool` 훅을 제공합니다.
 
 ```bash
 memdex hook install --claude            # ~/.claude/settings.json
 memdex hook install --claude --project  # ./.claude/settings.json
+memdex hook install --codex             # ~/.codex/hooks.json (설치 후 Codex에서 /hooks로 한 번 신뢰)
+memdex hook install --gemini            # ~/.gemini/settings.json (신뢰한 폴더에서만 훅이 실행됨)
 ```
 
 ```json
-{"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit",
+{"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
   "hooks": [{"type": "command", "command": "memdex hook pre-edit --agent claude"}]}]}}
 ```
 
 같은 명령이 `memdex hook session-end`를 실행하는 `SessionEnd`·`PreCompact` 훅도 설치합니다.
 [자동 핸드오프](#스스로-쓰이는-핸드오프)를 참고하세요.
 
-이 훅은 Claude Code가 stdin으로 주는 JSON에서 `tool_input.file_path`를 읽어 프로젝트 상대 경로로 바꾸고,
-다른 에이전트가 그 파일을 exclusive claim으로 잡고 있으면 **exit 2**(차단, stderr는 모델에게 전달)로
-멈춥니다.
+이 훅은 호스트가 stdin으로 주는 JSON에서 그 호출이 쓰는 파일을 프로젝트 상대 경로로 바꾸고, 다른
+에이전트나 다른 세션이 그 파일을 exclusive claim으로 잡고 있으면 **exit 2**(차단, stderr는 모델에게 전달)로
+멈춥니다. 편집 도구는 파일을 직접 알려 주고(`file_path`, `notebook_path`), Codex의 `apply_patch`는 패치에
+든 모든 파일을 검사합니다.
 
 ```
 blocked: locked by deepseek@memdex (refactor, 40m left) — post to them or claim --force
 ```
+
+셸 명령은 실행 전에 읽어서, 명령 글자에 드러난 쓰기 대상을 검사합니다.
+
+| 잡는 것 | 예 |
+|---|---|
+| 리다이렉션 | `echo x > a.py`, `cmd >> a.py`, `2> err.log`, 파일로 보내는 here-document |
+| 파일 명령 | `rm`, `mv`, `cp`(대상 쪽), `tee`, `dd of=`, `curl -o`; `Set-Content`, `Out-File`, `Remove-Item`, `Move-Item`, `Copy-Item`, `[IO.File]::WriteAllText`; `del`, `move`, `copy` |
+| 제자리 수정 | `sed -i`, `perl -pi`, `prettier --write`, `eslint --fix`, `black`, `gofmt -w` |
+| git | 경로를 지정한 `checkout`/`restore`, `git rm`, `git mv`; 잠긴 파일에 잃을 변경이 있을 때의 `stash`, `reset --hard`, `clean -f` |
+| 감싼 명령 | `cd dir && …`, `bash -c "…"`, `powershell -Command "…"`, `cmd /c …`, `apply_patch`에 넘기는 패치 |
+
+모르는 명령은 읽기로 봅니다. 그래서 `cat`, `grep`, `git diff`, 테스트 실행은 막히지 않습니다. 한계도
+여기서 나옵니다. 변수나 명령 치환으로 만든 경로, `xargs`와 `find -exec`, 압축 풀기, 스크립트나 인터프리터가
+쓰는 파일(`python fix.py a.py`, `python -c "open(…, 'w')"`)은 보지 못하고, `git merge`, `pull`, 브랜치 전환도
+막지 않습니다(커밋 안 된 변경은 git이 스스로 덮어쓰기를 거부합니다). 이미 떠 있는 대화형 셸에 입력하는
+글자는 새 도구 호출이 아니라서 검사되지 않습니다. 이렇게 빠져나간 쓰기도 잠금 주인은 알게 됩니다. 파일의
+sha가 바뀌어 주인의 다음 편집이 거부되기 때문입니다(아래).
+
+프로젝트에 claim이 없으면 훅은 파이썬이 뜨는 시간 정도에 끝납니다. 전체 검사는 살아 있는 claim이 있고 그
+호출이 무언가를 쓸 때만 돕니다.
 
 일반 claim이면 안내만 출력하고 편집은 통과합니다. 프로젝트 밖 경로는 무시하고, `MEMDEX_ALLOW_LOCK=1`로
 우회할 수 있습니다. 설치 프로그램은 기존 `settings.json`에 **병합**하며(변경 전 `.bak` 백업), 읽을 수 없는
@@ -708,8 +731,10 @@ memdex가 아닌 것을 분명히 해 둡니다. 각 항목을 어떻게 고칠 
 - **기계 사이 공유는 없습니다.** SQLite 파일 하나, 로컬 전용. 팀 동기화·클라우드·SSO는 없습니다(의도된
   트레이드오프지만, 팀 지식베이스를 대체하지는 못합니다).
 - **잠금은 memdex에 물어보는 곳에서만 강제됩니다. 파일 시스템 수준이 아닙니다.** `claim(exclusive=true)`는 다른
-  에이전트의 claim을 거부하고, `pre-edit` 훅(Claude Code)은 편집을, pre-commit 훅은 커밋을 거부합니다. 하지만
-  memdex가 보지 못하는 경로로 쓰는 것(훅 없는 세션, 체크아웃 밖을 고치는 도구)은 여전히 막지 못합니다. 진실의
+  에이전트의 claim을 거부하고, `pre-edit` 훅(Claude Code, Codex, Gemini CLI)은 편집과 읽어 낼 수 있는 셸 명령을, pre-commit
+  훅은 커밋을 거부합니다. 하지만 memdex가 보지 못하는 경로로 쓰는 것(훅 없는 세션, 스크립트, 대상이 명령 글자에
+  드러나지 않는 셸 명령, 체크아웃 밖을 고치는 도구)은 여전히 막지 못합니다. Gemini CLI는 MCP 서버에 세션 ID를
+  주지 않아서, 한 체크아웃의 Gemini 세션 둘은 잠금을 함께 씁니다. 진실의
   원천은 git입니다.
 - **메시지 저장·알림·읽음은 별개입니다.** `post`는 DB에 저장하고, `inbox`가 읽습니다. 로컬 Reason Network가
   설치돼 있으면 기본 DB의 정확한 채팅 메시지는 같은 프로젝트·작업 가드를 거쳐 원래 채팅에 알림도 보냅니다.
@@ -760,8 +785,8 @@ memdex는 일부러 작게 만들었고, 이 분야에 memdex만 있는 것도 �
 지난 세션이 작업 #7을 어디까지 하다 멈췄는지, 나에게 온 답장이 기다리는지는 적을 수 없습니다. `AGENTS.md`는
 그대로 두고, 세션 사이에 바뀌는 것은 memdex가 나릅니다. 처음 시작할 때 `memdex import`가 그 파일을 노트로 읽어 옵니다.
 
-**두 에이전트가 같은 파일을 고치면요?** 그냥 `claim`은 경고만 합니다. `claim --exclusive`는 경로를 잠그고, Claude
-Code의 `pre-edit` 훅은 수정을, git pre-commit 훅은 커밋을 거부합니다. 그래도 memdex가 git을 대신하지는 않습니다.
+**두 에이전트가 같은 파일을 고치면요?** 그냥 `claim`은 경고만 합니다. `claim --exclusive`는 경로를 잠그고,
+`pre-edit` 훅(Claude Code, Codex, Gemini CLI)은 수정을, git pre-commit 훅은 커밋을 거부합니다. 그래도 memdex가 git을 대신하지는 않습니다.
 memdex에 묻지 않는 편집기는 여전히 쓸 수 있습니다.
 
 **컨텍스트를 얼마나 쓰나요?** 기본 도구 목록이면 요청당 안내문과 도구 스키마 약 1,400토큰([도구](#도구) 참고),

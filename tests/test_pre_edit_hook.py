@@ -93,7 +93,7 @@ class PreEditTests(Base):
 
     def test_other_tools_are_ignored(self):
         self.cli("claim", "src/store.py", "--exclusive", agent="claude")
-        rc, out, err = self.pre_edit({"tool_name": "Bash", "tool_input": {"command": "rm -rf src"}})
+        rc, out, err = self.pre_edit({"tool_name": "Read", "tool_input": {"file_path": "src/store.py"}})
         self.assertEqual(rc, 0, out + err)
 
     def test_path_outside_the_project_is_ignored(self):
@@ -129,7 +129,7 @@ class InstallClaudeTests(Base):
         self.assertEqual(code, 0, out)
         data = self.read()
         entries = data["hooks"]["PreToolUse"]
-        self.assertEqual(entries[0]["matcher"], "Edit|Write|MultiEdit")
+        self.assertEqual(entries[0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell")
         self.assertIn("hook pre-edit", entries[0]["hooks"][0]["command"])
 
     def test_install_preserves_existing_hooks_and_backs_up(self):
