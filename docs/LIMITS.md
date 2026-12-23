@@ -113,8 +113,9 @@ but that requires privacy-preserving real usage data before any weight learning.
 
 ## 4. Locks are enforced where memdex is asked, not by the file system
 
-**Current state.** TTL claims, an exclusive claim, a Claude Code `PreToolUse` hook, a git `pre-commit`
-hook. A session without the hook can still write.
+**Current state.** TTL claims, an exclusive claim, a pre-tool hook for Claude Code, Codex and Gemini CLI
+that checks edits and the shell commands whose target is in their text, a git `pre-commit` hook. A session
+without the hook, a script, or a shell command that builds its path at run time can still write.
 
 **Research.**
 

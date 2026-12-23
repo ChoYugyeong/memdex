@@ -320,7 +320,7 @@ still fail on rounding; see test_tax.py::test_half_cent."
   leaves nothing. A second draft in the same session replaces the first; another session's draft is left
   alone, so two sessions in one repository each keep theirs.
 - **It says what it is.** The draft is marked `(auto)` and "not vouched for by the agent": it reports
-  evidence, not completion. Claims are left to expire rather than released.
+  evidence, not completion. A `SessionEnd` releases that session's own claims; a compaction does not.
 - **What stays out.** Paths that look like secrets (`.env`, keys) are dropped, and token-shaped strings in
   the quoted text are redacted. The quotes are clipped to a few hundred characters. A handoff is a shared,
   exportable note, so review what your agents say if that matters; `MEMDEX_AUTO_HANDOFF=0` turns it off.
@@ -343,7 +343,9 @@ memdex hook install
 ```
 
 `--exclusive` makes the claim a lock: another agent's claim on that path is refused, and their commits are
-refused while it is live. `--force` records the claim anyway and tells them why. Every claim expires, so a
+refused while it is live. Two sessions of the same agent count as two holders when the host gives a session id
+(Claude Code, Codex and DeepSeek Harness do); `memdex claim <path> --release --force` drops a lock left by
+another session of yours. `--force` records the claim anyway and tells them why. Every claim expires, so a
 session that dies cannot lock you out forever.
 
 `memdex hook install` writes `.git/hooks/pre-commit` (a small `sh` script that calls `memdex hook pre-commit`);
@@ -359,27 +361,52 @@ An advisory claim still commits — it just prints a note. `MEMDEX_ALLOW_LOCK=1 
 for a lock you know is stale, and `--force` on `hook install` replaces a hook that memdex did not write.
 
 A commit is late, though: by then the edit already happened. Harnesses that expose a pre-tool hook can refuse
-the edit itself. Claude Code has `PreToolUse`:
+the edit itself. Claude Code and Codex have `PreToolUse`, Gemini CLI has `BeforeTool`:
 
 ```bash
 memdex hook install --claude            # ~/.claude/settings.json
 memdex hook install --claude --project  # ./.claude/settings.json
+memdex hook install --codex             # ~/.codex/hooks.json (then trust it once: /hooks in Codex)
+memdex hook install --gemini            # ~/.gemini/settings.json (hooks run in trusted folders only)
 ```
 
 ```json
-{"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit",
+{"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
   "hooks": [{"type": "command", "command": "memdex hook pre-edit --agent claude"}]}]}}
 ```
 
 The same command installs `SessionEnd` and `PreCompact` hooks that run `memdex hook session-end`: the
 [automatic handoff](#handoffs-that-write-themselves).
 
-The hook reads Claude Code's JSON on stdin, turns `tool_input.file_path` into a project-relative path, and
-exits 2 (blocked, with stderr shown to the model) when another agent holds an exclusive claim there:
+The hook reads the host's JSON on stdin, turns the file the call writes into a project-relative path, and
+exits 2 (blocked, with stderr shown to the model) when another agent or session holds an exclusive claim
+there. An edit tool names its file (`file_path`, `notebook_path`); a Codex `apply_patch` names every file
+in its patch:
 
 ```
 blocked: locked by deepseek@memdex (refactor, 40m left) — post to them or claim --force
 ```
+
+A shell command is read before it runs, for the files its text says it writes:
+
+| Caught | Examples |
+|---|---|
+| Redirections | `echo x > a.py`, `cmd >> a.py`, `2> err.log`, a here-document into a file |
+| File commands | `rm`, `mv`, `cp` (the destination), `tee`, `dd of=`, `curl -o`; `Set-Content`, `Out-File`, `Remove-Item`, `Move-Item`, `Copy-Item`, `[IO.File]::WriteAllText`; `del`, `move`, `copy` |
+| In-place edits | `sed -i`, `perl -pi`, `prettier --write`, `eslint --fix`, `black`, `gofmt -w` |
+| git | `checkout`/`restore` of a path, `git rm`, `git mv`; `stash`, `reset --hard` and `clean -f` when a locked file has changes to lose |
+| Nested | `cd dir && …`, `bash -c "…"`, `powershell -Command "…"`, `cmd /c …`, a patch piped to `apply_patch` |
+
+A command memdex does not recognise is taken to read, so `cat`, `grep`, `git diff` and a test run are never
+held up. That is also the limit: a path built from a variable or a command substitution, `xargs` and
+`find -exec`, an archive being unpacked, and whatever a script or an interpreter writes
+(`python fix.py a.py`, `python -c "open(…, 'w')"`) pass unseen, and so do `git merge`, `pull` and a branch
+switch (git itself refuses to overwrite uncommitted work there). Text typed into an already running
+interactive shell is not a new tool call. The lock holder still finds out: the next edit under their lock
+is refused because the file's sha moved (below).
+
+Without a claim in the project the hook answers in about the time Python takes to start; the full check
+runs only when a claim is live and the call writes something.
 
 Advisory claims print a note and let the edit through, edits outside the checkout are ignored, and
 `MEMDEX_ALLOW_LOCK=1` bypasses the check. The installer merges into an existing `settings.json` (backing it
@@ -768,9 +795,11 @@ what removing it would take, and which published technique is the cheapest hones
   `export --sync` writes your notes in **plaintext** — export only into a directory you already trust
   (a git remote, a Syncthing folder you control); claims and messages never travel.
 - **Locks are enforced where memdex is asked, not at the file system.** `claim(exclusive=true)` refuses other
-  agents' claims, the `pre-edit` hook (Claude Code) refuses the edit, and the pre-commit hook refuses the commit —
-  but memdex cannot stop an editor writing bytes through a path it never sees: a session without the hook, or a
-  tool that edits outside the checkout, can still write. Git is still the source of truth.
+  agents' claims, the `pre-edit` hook (Claude Code, Codex, Gemini CLI) refuses the edit and the shell
+  commands it can read, and the pre-commit hook refuses the commit — but memdex cannot stop bytes written
+  through a path it never sees: a session without the hook, a script, a shell command whose target is not
+  in its text, or a tool that edits outside the checkout can still write. Gemini CLI gives an MCP server no
+  session id, so two Gemini sessions in one checkout share their locks. Git is still the source of truth.
 - **Messages are durable mail; notifications are separate.** `post` queues a message and `inbox` reads it.
   If local Reason Network is installed, an exact post in the default database also attempts a notification
   to that native chat, after the same project/task guard approves it. Both chats must register the same
@@ -830,7 +859,7 @@ your `AGENTS.md`; memdex carries what changes between sessions. `memdex import` 
 cold start.
 
 **What if two agents edit the same file?** A plain `claim` warns; `claim --exclusive` locks the path, the
-Claude Code `pre-edit` hook refuses the edit and the git pre-commit hook refuses the commit. memdex still
+`pre-edit` hook (Claude Code, Codex, Gemini CLI) refuses the edit and the git pre-commit hook refuses the commit. memdex still
 does not replace git: an editor that never asks memdex can write anyway.
 
 **How much context does it cost?** About 1,400 tokens of instructions and tool schemas per request with the
