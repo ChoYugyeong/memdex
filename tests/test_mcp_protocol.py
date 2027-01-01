@@ -410,3 +410,62 @@ class WireTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_a_tool_name_that_is_not_a_string_does_not_end_the_server(self):
+        # A list is unhashable: looking it up in the tool table raised outside every handler and the
+        # process exited, taking every chat on that connection with it.
+        replies = self.talk([
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": ["search"], "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": {"a": 1}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+        ])
+        self.assertEqual([r["id"] for r in replies], [1, 2, 3])
+        self.assertTrue(replies[0]["result"]["isError"])
+        self.assertTrue(replies[1]["result"]["isError"])
+        self.assertEqual(replies[2]["result"], {})
+
+
+class FailureContainmentTests(Base):
+    def test_an_exception_outside_the_tool_body_is_answered_not_fatal(self):
+        import io
+        from unittest import mock
+        lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                 json.dumps({"jsonrpc": "2.0", "method": "notifications/x"}),
+                 json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})]
+        stdin = mock.Mock(buffer=io.BytesIO(("\n".join(lines) + "\n").encode()))
+        stdout = mock.Mock(buffer=io.BytesIO())
+        calls = []
+
+        def broken(session, tools, msg):
+            calls.append(msg.get("id"))
+            if msg.get("id") != 2:
+                raise RuntimeError("boom")
+            return {"result": {}}
+
+        with mock.patch.object(mcp, "handle", broken), mock.patch.object(sys, "stdin", stdin), \
+                mock.patch.object(sys, "stdout", stdout), mock.patch.object(sys, "stderr", io.StringIO()):
+            mcp.serve(self.db, self.root)
+        replies = [json.loads(line) for line in stdout.buffer.getvalue().decode().splitlines()]
+        self.assertEqual(calls, [1, None, 2])
+        self.assertEqual([r["id"] for r in replies], [1, 2])  # the failed notification gets no reply
+        self.assertEqual(replies[0]["error"]["code"], -32603)
+        self.assertEqual(replies[1]["result"], {})
+
+    def test_a_failed_call_does_not_leave_its_transaction_open(self):
+        # The store's connection lives as long as the server. A write that fails half way (most often
+        # "database is locked") left the implicit transaction open: later reads saw an old snapshot and
+        # later writes were refused or silently joined the abandoned one.
+        import io
+        from unittest import mock
+        tool = self.tools["search"]
+
+        def half_done(**_):
+            self.store.db.execute("INSERT INTO aliases(alias, canonical, updated_at) VALUES('a','b',0)")
+            raise RuntimeError("database is locked")
+
+        with mock.patch.object(tool, "fn", half_done), mock.patch.object(sys, "stderr", io.StringIO()):
+            result = mcp._call(self.session, self.tools, "search", {"query": "x"})
+        self.assertTrue(result["isError"])
+        self.assertFalse(self.store.db.in_transaction)
+        self.assertIsNone(self.store.db.execute("SELECT 1 FROM aliases").fetchone())
+

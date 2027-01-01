@@ -42,6 +42,7 @@ META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER = "io.modelcontextprotocol/serverInfo"
 
 INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
 UNSUPPORTED_VERSION = -32022  # -32020..-32099 belongs to the MCP specification
 
 CAPABILITIES = {"tools": {"listChanged": False}, "artifacts": {"listChanged": False}}
@@ -84,8 +85,23 @@ def _coerce(params: dict, args: dict) -> dict:
     return out
 
 
+def _rollback_leftover(session: Session) -> None:
+    """Drop a transaction a failed call left open on the shared connection.
+
+    A write that times out on another process's lock leaves the implicit transaction open. Until it is
+    ended the connection reads an old snapshot and every later write fails with "database is locked",
+    although nobody holds the lock any more.
+    """
+    try:
+        db = session.store.db
+        if db.in_transaction:
+            db.rollback()
+    except Exception:  # noqa: BLE001 - tidying up must not replace the error being reported
+        pass
+
+
 def _call(session: Session, tools: dict, name: str, args: dict) -> dict:
-    tool = tools.get(name)
+    tool = tools.get(name) if isinstance(name, str) else None
     if tool is None:
         return {"content": [{"type": "text", "text": f"unknown tool: {name}"}], "isError": True}
     accepted = inspect.signature(tool.fn).parameters
@@ -106,6 +122,7 @@ def _call(session: Session, tools: dict, name: str, args: dict) -> dict:
         return {"content": [{"type": "text", "text": text}], "isError": False}
     except Exception as e:  # report to the agent instead of killing the server
         traceback.print_exc(file=sys.stderr)
+        _rollback_leftover(session)
         return {"content": [{"type": "text", "text": f"memdex error: {type(e).__name__}: {e}"}], "isError": True}
 
 
@@ -332,7 +349,14 @@ def serve(db_path: Optional[str] = None, cwd: Optional[str] = None) -> None:
             if not isinstance(m, dict):  # valid JSON, but not a JSON-RPC message
                 _reply(None, error={"code": -32600, "message": "invalid request"})
                 continue
-            out = handle(session, tools, m)
+            try:
+                out = handle(session, tools, m)
+            except Exception as e:  # one malformed request must not end the session for every chat on it
+                traceback.print_exc(file=sys.stderr)
+                _rollback_leftover(session)
+                if m.get("id") is None:
+                    continue
+                out = {"error": {"code": INTERNAL_ERROR, "message": f"internal error: {type(e).__name__}"}}
             if out is not None:
                 try:
                     _reply(m.get("id"), out.get("result"), out.get("error"))
