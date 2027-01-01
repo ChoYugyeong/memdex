@@ -121,6 +121,14 @@ def move(db, old: str, new: str) -> dict[str, Any]:
                                (new, old, *KEYED_SOURCES)).rowcount
             if moved:
                 report["moved"][table] = moved
+    if "summaries" in names:
+        # A summary remembers which project's file it described ("<key>::<path>"); that is how an edited
+        # file still finds its previous summary and says which symbols changed.
+        moved = db.execute("UPDATE summaries SET path_hint = ? || substr(path_hint, ?) "
+                           "WHERE substr(path_hint, 1, ?) = ?",
+                           (new, len(old) + 1, len(old) + 2, old + "::")).rowcount
+        if moved:
+            report["moved"]["summaries"] = moved
     if "studio_project_prefs" in names:
         row = db.execute("SELECT value FROM studio_project_prefs WHERE key=?", (PREFS_KEY,)).fetchone()
         if row:

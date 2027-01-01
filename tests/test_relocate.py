@@ -61,6 +61,23 @@ class MoveTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT project FROM tasks WHERE id=?", (task,)).fetchone()[0],
                          self.new.key)
 
+    def test_an_edited_file_still_finds_the_summary_written_before_the_move(self):
+        # A summary is tied to its file by "<project key>::<path>". Left under the old key, the first edit
+        # after a move lost the previous summary and the list of symbols that changed.
+        path = os.path.join(self.home, "a.py")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("def f():\n    return 1\n\ndef g():\n    return 2\n")
+        self.store.save_summary(self.new, "a.py", "the a module", "claude")
+        self.store.db.execute("UPDATE summaries SET path_hint=?", (self.old.key + "::a.py",))  # as before the move
+        self.store.db.commit()
+        report = relocate.apply(self.store.db, [(self.old.key, self.new.key)])[0]
+        self.assertEqual(report["moved"].get("summaries"), 1)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("def f():\n    return 100\n\ndef g():\n    return 2\n")
+        info = self.store.file_info(self.new, "a.py")
+        self.assertEqual(info["stale_summary"]["summary"], "the a module")
+        self.assertEqual(info["symbol_diff"]["changed"], ["f"])
+
     def test_state_under_the_new_key_wins_but_read_mail_stays_read(self):
         db = self.store.db
         db.executemany("INSERT INTO cursors VALUES(?,?,?)",
