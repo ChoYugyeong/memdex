@@ -232,3 +232,33 @@ class ReleaseByPathTests(Base):
             self.assertEqual(self.store.active_claims(self.project), [])
         session.claim(paths=["."], intent="all", exclusive=True)
         self.assertEqual(session.claim(paths=["."], release=True), "released 1 claim(s).")
+
+    def test_a_claim_that_would_already_be_over_is_refused_not_reported_as_held(self):
+        # minutes=0 (or less) stored a lease that had run out and answered "claimed ... exclusive": the
+        # caller believed it held a lock that refused nobody.
+        session = Session(self.store, agent_name="claude")
+        session.cwd = self.root
+        for minutes in (0, -5, "0"):
+            out = session.claim(paths=["a.py"], intent="edit", exclusive=True, minutes=minutes)
+            self.assertIn("not claimed", out)
+            self.assertEqual(self.store.active_claims(self.project), [])
+        self.assertIn("claimed 1", session.claim(paths=["a.py"], intent="edit", exclusive=True, minutes=1))
+        self.assertEqual(len(self.store.active_claims(self.project)), 1)
+
+
+class SupersedeReportTests(Base):
+    def test_replacing_a_number_that_is_not_a_note_here_is_not_reported_as_a_replacement(self):
+        session = Session(self.store, agent_name="claude")
+        session.cwd = self.root
+        first = self.store.add_note(self.project, "note", "first", "body", "claude")
+        missing = session.remember("note", "second", "something else entirely", supersedes=999)
+        self.assertNotIn("replaces #999", missing)
+        self.assertIn("nothing was replaced", missing)
+        # a machine-wide tool note cannot replace a project note: both stay current
+        tool = session.remember("tool", "ego-browser: opens slowly", "wait for it", supersedes=first)
+        self.assertIn("nothing was replaced", tool)
+        self.assertIsNone(self.store.get_note(self.project, first)["superseded_by"])
+        real = session.remember("note", "third", "a different subject altogether", supersedes=first)
+        self.assertIn(f"replaces #{first}", real)
+        self.assertNotIn("nothing was replaced", real)
+

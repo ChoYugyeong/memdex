@@ -805,6 +805,13 @@ class Session:
             # The agent's own model produced this vector; memdex only stores and compares it.
             self.store.put_vector("note", str(nid), scope.key, embed.normalize(embedding))
         extra = f", replaces #{supersedes}" if supersedes else ""
+        if supersedes:
+            old = self.store.get_note(scope, supersedes)
+            if old is None or old["superseded_by"] != nid:
+                # Nothing was marked: the number is not a note here (another project's, or a machine-wide
+                # tool note seen from a project). Saying "replaces" would leave both notes current.
+                extra = (f"; ⚠ #{supersedes} is not a note in {'the machine-wide tool notes' if scope is MACHINE else scope.name}"
+                         ", so nothing was replaced")
         msg = f"saved {kind} #{nid}{extra}{' (pinned: shown at the top of every brief)' if pin else ''}."
         if scope is MACHINE:
             msg += f" Every project's brief on this machine lists it under {tool_name(title)}."
@@ -1135,6 +1142,13 @@ class Session:
             return f"released {n} claim(s)."
         if not paths:
             return render_claims(self.store.active_claims(self.project)) or "no active claims."
+        try:
+            minutes = 120 if minutes is None else int(minutes)
+        except (TypeError, ValueError, OverflowError):
+            minutes = 0
+        if minutes < 1:
+            # A lease that has already run out was stored and reported as a lock nobody else could take.
+            return "✗ not claimed: minutes must be a whole number, 1 or more."
         inside, outside = [], []
         for p in paths:
             if str(p).strip() in (".", "*"):
