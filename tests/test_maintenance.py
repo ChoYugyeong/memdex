@@ -134,6 +134,24 @@ class PruneTests(Base):
         self.assertEqual(rep["notes"], 1)
         self.assertEqual(self.count("SELECT count(*) FROM notes"), 0)
 
+    def test_pruned_notes_leave_no_text_in_the_search_index(self):
+        # Only the note rows were deleted: their full text stayed in the FTS table, and their vectors too.
+        note = self.store.add_note(self.project, "note", "launch plan", "the codeword is marmalade", "claude")
+        self.store.put_vector("note", str(note), self.project.key, b"\x00" * 16)
+        kept = os.path.join(self.tmp, "kept")
+        os.makedirs(kept)
+        here = resolve(kept)
+        self.store.add_note(here, "note", "still here", "marmalade on toast", "claude")
+        os.rename(self.root, os.path.join(self.tmp, "moved-away"))
+        prune(self.store, all_projects=True, vacuum=False)
+        texts = [r[0] for r in self.store.db.execute("SELECT text FROM fts WHERE fts MATCH 'marmalade'")]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("toast", texts[0])
+        self.assertEqual(self.count("SELECT count(*) FROM fts_map WHERE src='note'"), 1)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM vectors WHERE scope=?",
+                                               (self.project.key,)).fetchone()[0], 0)
+        self.assertEqual([h["title"] for h in self.store.search(here, "marmalade", kinds=["note"])], ["still here"])
+
     def test_nothing_to_do_is_cheap_and_quiet(self):
         write(self.root, "app.py", "def main():\n    pass\n")
         self.store.index(self.project)

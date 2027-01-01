@@ -147,6 +147,11 @@ def prune(
                        (root,))
             db.execute("DELETE FROM fts_map WHERE src='file' AND scope=?", (root,))
         for key in project_keys:
+            # The search rows hold the notes' full text: removing only the notes left it readable.
+            db.execute("DELETE FROM fts WHERE rowid IN (SELECT rid FROM fts_map WHERE src='note' AND scope=?)",
+                       (key,))
+            db.execute("DELETE FROM fts_map WHERE src='note' AND scope=?", (key,))
+            db.execute("DELETE FROM vectors WHERE src='note' AND scope=?", (key,))
             db.execute("DELETE FROM notes WHERE project=?", (key,))
             db.execute("DELETE FROM messages WHERE project=?", (key,))
             db.execute("DELETE FROM claims WHERE project=?", (key,))
