@@ -56,9 +56,11 @@ def _index_note(store: Store, project: Project, nid: int, vector: bool = False) 
                    store._note_index_text(row["title"] or "", row["body"] or "", refs,
                                           row["context"] or "", steps, row["evidence"] or ""))
     if vector:
-        store._vec_put("note", str(nid), project.key,
-                       f"{row['title']}\n{row['body']}\n{row['context'] or ''}\n"
-                       f"{' '.join(steps) if isinstance(steps, list) else ''}\n{row['evidence'] or ''}")
+        # _prepare_vector gives nothing inside a transaction or without an embedding model; the note is
+        # then found by its words alone, like any note written while the model was off.
+        store._vec_put("note", str(nid), project.key, store._prepare_vector(
+            f"{row['title']}\n{row['body']}\n{row['context'] or ''}\n"
+            f"{' '.join(steps) if isinstance(steps, list) else ''}\n{row['evidence'] or ''}"))
 
 
 def _text(value: Any, default: str = "", limit: int = 100_000) -> str:
@@ -124,6 +126,28 @@ def _write_json(path: str, payload: dict[str, Any]) -> None:
             pass
 
 
+def note_payload(store: Store, row, name: str) -> dict[str, Any]:
+    """One note as it travels: the row's own fields, its references as a list, its replacement by uid."""
+    payload = {field: row[field] for field in NOTE_FIELDS if field in row.keys()}
+    try:  # refs are a JSON string in the row and a list in the file: the file is the portable form
+        payload["refs"] = json.loads(row["refs"] or "[]")
+    except (json.JSONDecodeError, TypeError):
+        payload["refs"] = []
+    try:
+        payload["steps"] = json.loads(row["steps"] or "[]")
+    except (json.JSONDecodeError, TypeError):
+        payload["steps"] = []
+    if row["superseded_by"]:
+        replacement = store.db.execute("SELECT uid FROM notes WHERE id=? AND project=?",
+                                       (row["superseded_by"], row["project"])).fetchone()
+        if replacement and replacement["uid"]:
+            payload["superseded_by_uid"] = replacement["uid"]
+    payload["id"] = row["id"]  # the number people wrote down; kept on the other machine when it is free
+    payload["project"] = name
+    payload["format"] = FORMAT
+    return payload
+
+
 def export(store: Store, project: Project, directory: str) -> dict[str, Any]:
     """Write this project's notes and summaries as one JSON file each. Nothing else leaves the database."""
     notes_dir = os.path.join(directory, "notes")
@@ -134,22 +158,7 @@ def export(store: Store, project: Project, directory: str) -> dict[str, Any]:
     os.makedirs(summaries_dir, exist_ok=True)
     written = 0
     for row in store.db.execute("SELECT * FROM notes WHERE project=?", (project.key,)):
-        payload = {field: row[field] for field in NOTE_FIELDS if field in row.keys()}
-        try:  # refs are a JSON string in the row and a list in the file: the file is the portable form
-            payload["refs"] = json.loads(row["refs"] or "[]")
-        except (json.JSONDecodeError, TypeError):
-            payload["refs"] = []
-        try:
-            payload["steps"] = json.loads(row["steps"] or "[]")
-        except (json.JSONDecodeError, TypeError):
-            payload["steps"] = []
-        if row["superseded_by"]:
-            replacement = store.db.execute("SELECT uid FROM notes WHERE id=? AND project=?",
-                                           (row["superseded_by"], project.key)).fetchone()
-            if replacement and replacement["uid"]:
-                payload["superseded_by_uid"] = replacement["uid"]
-        payload["project"] = project.name
-        payload["format"] = FORMAT
+        payload = note_payload(store, row, project.name)
         path = os.path.join(notes_dir, f"{_safe(row['uid'] or str(row['id']))}.json")
         _write_json(path, payload)
         written += 1
@@ -200,9 +209,21 @@ def _load(directory: str, sub: str) -> list[dict]:
 def merge(store: Store, project: Project, directory: str, now: Optional[float] = None) -> dict[str, Any]:
     """Apply the exported notes and summaries into this project. Idempotent; LWW by updated_at."""
     now = now or time.time()
+    report = merge_notes(store, project, directory, now)
+    report["summaries"] = merge_summaries(store, directory, now)
+    report["directory"] = os.path.abspath(directory)
+    return report
+
+
+def merge_notes(store: Store, project: Project, directory: str, now: Optional[float] = None,
+                keep_ids: bool = False) -> dict[str, Any]:
+    """Apply the notes under `directory/notes` into this project. With `keep_ids` a new note takes the
+    number it had where it was written, unless another note here already has it."""
+    now = now or time.time()
     added = updated = unchanged = superseded = invalid = 0
     conflicts = []
     links = []
+    renumbered = []
     for payload in _load(directory, "notes")[:MAX_SYNC_NOTES]:
         uid = payload.get("uid")
         if not isinstance(uid, str) or not uid or len(uid) > 128:
@@ -257,16 +278,23 @@ def merge(store: Store, project: Project, directory: str, now: Optional[float] =
         archived_at = max(created_at, _timestamp(payload.get("archived_at"), incoming_at)) if archived else None
         existing = store.db.execute("SELECT * FROM notes WHERE uid=?", (uid,)).fetchone()
         if existing is None:
+            wanted = payload.get("id") if keep_ids else None
+            wanted = wanted if type(wanted) is int and 0 < wanted < 2**62 else None
+            free = wanted is not None and not store.db.execute(
+                "SELECT 1 FROM notes WHERE id=?", (wanted,)).fetchone()
             cur = store.db.execute(
-                "INSERT INTO notes(project, kind, title, body, author, refs, created_at, updated_at, "
+                "INSERT INTO notes(id, project, kind, title, body, author, refs, created_at, updated_at, "
                 "superseded_by, archived, importance, pinned, uid, archived_at, valid_from, valid_until, "
                 "outcome, context, steps, evidence) "
-                "VALUES(?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)",
+                f"VALUES({'?' if free else store._new_id('notes')},?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)",
+                ((wanted,) if free else ()) +
                 (project.key, kind, title, body, author, json.dumps(refs), created_at,
                  incoming_at, archived, importance, pinned, uid, archived_at, valid_from, valid_until,
                  outcome, context or None, json.dumps(steps), evidence or None))
             _index_note(store, project, cur.lastrowid, vector=True)
             added += 1
+            if wanted is not None and not free:
+                renumbered.append({"uid": uid, "title": title, "was": wanted, "now": cur.lastrowid})
             continue
         if existing["project"] != project.key:
             # The same note exported from another checkout: keep it here as a copy, do not move it.
@@ -314,7 +342,13 @@ def merge(store: Store, project: Project, directory: str, now: Optional[float] =
             store.db.execute("UPDATE notes SET superseded_by=? WHERE id=? AND project=?",
                              (replacement["id"], source["id"], project.key))
     store.db.commit()
+    return {"added": added, "updated": updated, "unchanged": unchanged, "skipped": superseded,
+            "invalid": invalid, "conflicts": conflicts, "renumbered": renumbered}
 
+
+def merge_summaries(store: Store, directory: str, now: Optional[float] = None) -> int:
+    """Add the summaries under `directory/summaries` that this database does not have. Same sha, same text."""
+    now = now or time.time()
     summaries = 0
     for payload in _load(directory, "summaries"):
         sha = payload.get("sha")
@@ -342,7 +376,4 @@ def merge(store: Store, project: Project, directory: str, now: Optional[float] =
             (sha, summary[:100_000], author, _timestamp(payload.get("created_at"), now), symbols))
         summaries += 1
     store.db.commit()
-    return {"added": added, "updated": updated, "unchanged": unchanged, "skipped": superseded,
-            "invalid": invalid,
-            "summaries": summaries, "conflicts": conflicts,
-            "directory": os.path.abspath(directory)}
+    return summaries

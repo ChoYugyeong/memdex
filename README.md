@@ -607,6 +607,8 @@ memdex note 7 --archive                 # read a note, or archive it
 memdex handoff "Done X" --next "Y" --pitfalls "Z"
 memdex index                            # refresh the index for the current project
 memdex export --out notes/              # notes as Markdown, one file each
+memdex sync D:\Sync\memdex              # share notes, handoffs and tasks with your other machines
+memdex sync --status                    # the machines, the last sync, what is waiting for a folder
 memdex export --sync ../shared          # notes + summaries as JSON, for another machine
 memdex merge ../shared                  # apply what the other machine exported (LWW by updated_at)
 memdex digest                           # notes that say the same thing, for an agent to consolidate

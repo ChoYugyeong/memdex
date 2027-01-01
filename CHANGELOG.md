@@ -5,7 +5,32 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `memdex merge` stored the text of an imported note where its embedding belongs when an embedding model
+  was set, and the next semantic search in that project failed with a `TypeError`.
+
 ### Added
+- **`memdex sync <folder>`: your machines share notes, handoffs and tasks.** Point each machine at a folder
+  that something else carries between them (Syncthing, a shared drive, a USB stick) and run it; after the
+  first run the folder is remembered, and a sync also runs by itself at a brief (at most every ten
+  minutes) and when a Claude Code session ends. Every project goes at once, in both directions. Each
+  machine writes one JSON file per record inside its own subfolder and only reads the others', so the
+  carrier never sees two machines change one file.
+  - A project is recognised by its first commit, not its path, so `G:\Dev\app` on one machine and
+    `C:\Dev\app` on the other are one project. Records of a project with no folder here wait, and move in
+    when the folder is first used, or when you say where it is with `memdex sync --map <id> <path>`.
+  - Numbers stay the same everywhere: each machine hands out note, task and message numbers in its own
+    remainder of 16, so "#412" in a handoff names the same task on both. A number already taken by an
+    older local row is the one case where an arriving row gets a new number, and the report says which.
+  - A task keeps its whole history: events from both machines are joined, the later state wins, and a task
+    changed on both sides gets a `sync_conflict` line in its history.
+  - `--dry-run` previews, `--status` shows the machines and what is waiting, `--messages on` also carries
+    messages (as a record to read: they reach no inbox and wake nothing), `--auto off` stops the automatic
+    runs. Lines of `memdex profile` arrive as proposals to approve again; team seats travel.
+  - Locks, sessions, inbox cursors, chat routes and machine-wide notes stay on their machine. A record
+    that looks like it holds a credential is not written to the folder and is named in the report. The
+    database is snapshotted before another machine's records first come in. Schema v19 adds the uid
+    columns this needs; a database copied from another machine is noticed and takes its own identity.
 - **The Reason guard lets a message reach another of your computers.** `python -m memdex.reason_guard
   --trust PERSON@MACHINE` adds a machine that is on your Reason network to a list kept in
   `~/.memdex/reason-remote.json` (`--untrust` drops it, `--trusted` lists them). A send to

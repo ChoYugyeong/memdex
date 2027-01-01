@@ -16,8 +16,30 @@ bottom supersedes these forecasts where work has since landed.
 
 ## 1. Nothing is shared between machines
 
-**Current state.** One SQLite file per machine; worktrees of one checkout share memory. `export --sync` and
-`merge` move notes and summaries through a directory the user controls. Claims and messages remain local.
+**Current state.** One SQLite file per machine; worktrees of one checkout share memory. `memdex sync <folder>`
+shares notes, handoffs, summaries, tasks (with their history), team seats and, when switched on, messages
+between one person's machines through a folder that a file carrier moves (`memdex/multisync.py`; the older
+`export --sync` / `merge` pair still moves one project's notes by hand). What it does not do:
+
+- **No server and no live link.** A change reaches the other machine when the carrier has copied the files
+  and that machine next syncs (at a brief, at session end, or by hand). Two machines that are both in use
+  see each other's work minutes later, not at once.
+- **Claims, sessions, inbox cursors and chat routes stay local**, so two machines cannot lock a file
+  against each other, and a message that arrives from another machine is a record, not mail.
+- **Whole-record last-writer-wins by clock.** A note or task edited on both sides keeps the later edit; a
+  machine whose clock is wrong can win when it should not. Task history is joined, so nothing said about
+  a task is lost, but the losing edit of a note body is.
+- **Numbers are kept, with one exception.** Rows written before a machine first synced may hold a number
+  another machine also used; the arriving one is renumbered there and listed in the report. Messages
+  written by the review and Studio paths do not follow the per-machine numbering and can be renumbered
+  the same way.
+- **A project that is not a git repository is matched by folder name** (its own and its parent's); two
+  unrelated folders with the same two names would be taken for one project. `memdex sync --map` overrides.
+- **A database copied to a new machine keeps the old machine's paths.** The copy takes its own identity,
+  but its records sit under folders that are not there; `memdex relocate` moves them.
+- **The folder is plaintext.** The credential check catches tokens with a known shape, not a password
+  written out in a sentence.
+- **Tested with two databases on one computer**, not yet across two real machines and a carrier.
 
 **Why it is the hard one.** Files give a natural conflict boundary. Notes do not: two agents on two
 machines can edit the same note, and both edits are legitimate.

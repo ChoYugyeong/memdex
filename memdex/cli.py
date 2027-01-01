@@ -1175,6 +1175,11 @@ def hook_session_end(session, payload: dict) -> int:
                                             session=chat if isinstance(chat, str) else ""))
     except Exception as exc:  # noqa: BLE001 - a hook reports, never raises
         print(f"memdex: auto handoff skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+    # The handoff just written is what the next machine needs; send it now rather than at the next brief.
+    from . import multisync
+    line = multisync.auto(session.store, session.project, every=0)
+    if line:
+        print("memdex: " + line)
     # The session is over, so its locks must not hold up the next one. PreCompact runs this hook too, and
     # there the session goes on.
     if payload.get("hook_event_name") == "SessionEnd" and session.conversation_id:
@@ -1264,6 +1269,104 @@ def cmd_merge(args) -> int:
           f"{rep['skipped']} from another checkout; {rep['summaries']} summary(ies) added")
     for c in rep["conflicts"][:5]:
         print(f"  conflict on #{c['uid'][:8]} \"{c['title']}\": kept {c['kept']}")
+    return 0
+
+
+def cmd_sync(args) -> int:
+    """Share notes, handoffs and tasks of every project with this user's other machines, through a folder."""
+    from . import multisync
+    s = _session(args)
+    db = s.store.db
+    if args.map:
+        try:
+            done = multisync.set_map(s.store, args.map[0], args.map[1])
+        except ValueError as e:
+            print(f"sync: {e}")
+            return 2
+        moved = sum((done["moved"] or {}).get("moved", {}).values()) if done["moved"] else 0
+        print(f"project {done['pid']} is {done['key']} on this machine" + (f"; {moved:,} row(s) moved there" if moved else ""))
+        return 0
+    for flag, key in ((args.auto, "auto"), (args.messages, "messages")):
+        if flag:
+            multisync.put(db, key, "1" if flag == "on" else "0")
+    if args.name:
+        multisync.put(db, "name", args.name.strip()[:80])
+    directory = args.directory or multisync.get(db, "directory")
+    if args.status or not directory:
+        st = multisync.status(s.store)
+        if args.json:
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+            return 0
+        if not st["directory"]:
+            print("sync is not set up. Pick a folder that your machines share (a Syncthing folder, a shared\n"
+                  "drive) and run: memdex sync <folder>")
+            return 0 if args.status else 2
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(st["synced_at"])) if st["synced_at"] else "never"
+        print(f"folder: {st['directory']}\nthis machine: {st['name']} (numbers ending in slot {st['slot']} of 16)\n"
+              f"last sync: {when}; automatic: {'on' if st['auto'] else 'off'}; messages: {'on' if st['messages'] else 'off'}")
+        for m in st["machines"]:
+            mark = " (this machine)" if m["id"] == st["machine_id"] else ""
+            print(f"  {m['name']}{mark}: memdex {m['memdex']}, {m['projects']} project(s)")
+        for p in st["parked"]:
+            print(f"  waiting for a folder: {p['name']} ({p['records']:,} record(s)) → memdex sync --map {p['pid']} <path>")
+        return 0
+    if not os.path.isdir(directory):
+        if not args.directory:
+            print(f"sync: the folder {directory} is not there; nothing was changed")
+            return 2
+        os.makedirs(directory, exist_ok=True)
+    directory = os.path.abspath(directory)
+    if args.dry_run:
+        rows = multisync.preview(s.store, directory, s.project)
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+            return 0
+        if not rows:
+            print("nothing new in the other machines' folders; nothing was changed")
+        for r in rows:
+            where = "kept until its folder exists here" if r["into"].startswith("sync:") else r["into"]
+            print(f"  {r['project']} from {r['machine']}: {r['notes']} note(s), {r['tasks']} task(s), "
+                  f"{r['messages']} message(s) → {where}")
+        if rows:
+            print("Nothing was changed. Run again without --dry-run to apply.")
+        return 0
+    try:
+        rep = multisync.run(s.store, directory, here=s.project, do_export=not args.import_only,
+                            do_import=not args.export_only, backup=not args.no_backup)
+    except (ValueError, OSError, sqlite3.Error) as e:
+        print(f"sync failed: {e}")
+        return 2
+    multisync.put(db, "directory", directory)
+    if args.json:
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return 0
+    me = rep["machine"]
+    if me["copied"]:
+        print(f"this database was copied from another machine; it is now {me['name']} with its own id")
+    if rep.get("backup"):
+        print(f"backup before the first records from another machine: {rep['backup']}")
+    got, sent = rep.get("imported"), rep.get("exported")
+    if got is not None:
+        print(f"in: {got['notes']} note(s), {got['tasks']} task(s), {got['messages']} message(s), "
+              f"{got['updated']} update(s)" + (f" from {', '.join(got['machines'])}" if got["machines"] else
+                                               " (no other machine has written here yet)"))
+        for name in got["newer"]:
+            print(f"  {name} runs a newer memdex; its records were left alone (pip install -U memdex-mcp)")
+        for c in got["conflicts"][:10]:
+            print(f"  changed on both sides in {c['project']}: \"{c['title']}\" (kept {c['kept']})")
+        for r in got["renumbered"][:20]:
+            print(f"  {r['kind']} #{r['was']} from {r['project']} is #{r['now']} here (that number was taken)")
+        if len(got["renumbered"]) > 20:
+            print(f"  … and {len(got['renumbered']) - 20} more renumbered (--json lists them)")
+        for pid, name in got["parked"].items():
+            print(f"  {name}: kept until its folder exists here → memdex sync --map {pid} <path>")
+        if got["profile"]:
+            print(f"  {got['profile']} line(s) about you proposed by another machine → memdex profile")
+    if sent is not None:
+        print(f"out: {sent['notes']} note(s), {sent['tasks']} task(s), {sent['messages']} message(s) "
+              f"({sent['written']:,} file(s) changed) → {directory}")
+        for w in sent["withheld"][:10]:
+            print(f"  not written, it looks like it holds a credential: {w['kind'][:-1]} #{w['id']} \"{w['title']}\"")
     return 0
 
 
@@ -1766,6 +1869,23 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="write one JSON file per note and summary into DIR, for `memdex merge` elsewhere")
     sp = add("merge", cmd_merge, "apply notes exported from another machine")
     sp.add_argument("directory", nargs="?", default=None, help="the directory `export --sync` wrote")
+    sp = add("sync", cmd_sync, "share notes, handoffs and tasks with your other machines through a folder")
+    sp.add_argument("directory", nargs="?", default=None,
+                    help="the folder your machines share (remembered after the first run)")
+    sp.add_argument("--status", action="store_true", help="show the folder, the machines and what is waiting")
+    sp.add_argument("--dry-run", action="store_true", help="show what would arrive; change nothing")
+    sp.add_argument("--export-only", action="store_true", help="write this machine's records, read nothing")
+    sp.add_argument("--import-only", action="store_true", help="read the other machines' records, write nothing")
+    sp.add_argument("--map", nargs=2, metavar=("PROJECT_ID", "PATH"),
+                    help="say which folder here is a project that arrived from another machine")
+    sp.add_argument("--name", default=None, help="what to call this machine in reports")
+    sp.add_argument("--auto", choices=("on", "off"), default=None,
+                    help="sync by itself at a brief and when a session ends (default on once a folder is set)")
+    sp.add_argument("--messages", choices=("on", "off"), default=None,
+                    help="also carry messages, as a record the other machine can read (default off)")
+    sp.add_argument("--no-backup", action="store_true",
+                    help="skip the snapshot taken before another machine's records first come in")
+    sp.add_argument("--json", action="store_true")
     sp = add("connect", cmd_connect, "write the MCP entry into the agents installed on this machine")
     sp.add_argument("--client", default="", help="claude-desktop, cursor, windsurf, gemini, codex, deepseek-harness (comma separated)")
     sp.add_argument("--profile", default="",

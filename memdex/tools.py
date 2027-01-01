@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import embed, kensaku, keys, profile, scan, simhash, skills, team
+from . import embed, kensaku, keys, multisync, profile, scan, simhash, skills, team
 from . import project as projects
 from .project import Project
 from .store import (EMBED_SECONDS, MACHINE, MACHINE_KINDS, NOTE_KINDS, Store, _addressed_to, _overlaps, _SearchScope, _top_dir, owns_claim,
@@ -1695,6 +1695,9 @@ def render_brief(store: Store, project: Project, agent: str, max_chars: int = BR
             + (f", {vec['pending']:,} file(s) awaiting vectors (memdex index)" if vec["pending"] else "")]
     if not (show_code or left):
         head.pop()  # an unfinished scan is still worth one line; a finished one is not
+    arrived = multisync.auto(store, project)
+    if arrived:
+        head.append(arrived)
     unread = store.unread_count(project, mailbox or agent)
     if unread:
         head.append(f"inbox: {unread} unread message(s) → call inbox")
