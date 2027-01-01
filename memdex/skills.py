@@ -509,12 +509,29 @@ HAZARDS = (
 HAZARD_SCAN_BYTES = 200_000
 
 
+HAZARD_PIECE = 400
+
+
+def _pieces(line: str):
+    """A line as the stretches the patterns are tried on: itself, or overlapping windows of a long one.
+
+    Several patterns are "a download ... a URL ... a secret" with open gaps, which costs the cube of the
+    line's length when the last part is missing. One 8 KB line in a repository's skill file held every
+    brief for a quarter of a minute; bounded windows keep the cost proportional to the file.
+    """
+    if len(line) <= HAZARD_PIECE:
+        yield line
+        return
+    for start in range(0, len(line) - HAZARD_PIECE // 2, HAZARD_PIECE // 2):
+        yield line[start:start + HAZARD_PIECE]
+
+
 def hazards_in_text(text: str) -> list[dict[str, Any]]:
     """The lines in a text that a human should look at before following it (a file is one text)."""
     found = []
     for number, line in enumerate((text or "").splitlines(), 1):
         for label, pattern in HAZARDS:
-            if pattern.search(line):
+            if any(pattern.search(piece) for piece in _pieces(line)):
                 if len(found) >= MAX_HAZARD_FINDINGS:
                     found.append({"line": number, "label": "more flagged lines omitted",
                                   "text": f"report capped at {MAX_HAZARD_FINDINGS} findings"})
