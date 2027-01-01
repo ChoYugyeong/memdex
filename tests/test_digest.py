@@ -109,6 +109,32 @@ class ContradictionTests(Base):
         self.assertEqual(len(found), 1)
         self.assertIn("retry", found[0]["tokens"])
 
+    def test_cited_warnings_are_not_the_authors_decisions(self):
+        self.note("decision", "Always retry", "Retry each upload")
+        warnings = [
+            'The guide calls "do not retry" obsolete.',
+            "The manual quotes 'do not retry' here.",
+            "The release notes quote “never retry” verbatim.",
+            "The README says: do not retry",
+            "The guide STATES: never retry",
+        ]
+        for index, warning in enumerate(warnings):
+            self.note("note", f"Reference {index}", warning)
+        self.assertEqual(digest.contradictions(self.store, self.project), [])
+
+    def test_citation_does_not_hide_a_separate_negation(self):
+        self.note("decision", "Always retry and publish", "")
+        self.note("note", "Guide", 'It says: "never retry", but never publish.')
+        self.note("note", "Manual", "It states: do not retry. Never publish.")
+        found = digest.contradictions(self.store, self.project)
+        self.assertEqual([pair["tokens"] for pair in found], [["publish"], ["publish"]])
+
+    def test_quoting_a_name_keeps_the_authors_negation(self):
+        self.note("decision", "Enable sync", "")
+        self.note("pitfall", "Local rule", 'Never use "sync" here.')
+        found = digest.contradictions(self.store, self.project)
+        self.assertEqual([pair["tokens"] for pair in found], [["sync"]])
+
     def test_agreeing_notes_are_not_a_contradiction(self):
         self.note("decision", "Use WAL", "WAL for concurrent writers", ["src/store.py"])
         self.note("pitfall", "WAL required", "without WAL two writers deadlock", ["src/store.py"])
