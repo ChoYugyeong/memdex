@@ -316,6 +316,20 @@ class Regressions(Base):
         found = [h["title"] for h in self.lap.store.search(self.lp, "deploy script", kinds=["decision"])]
         self.assertEqual(found, ["deploy with script B"])
 
+    def test_a_task_that_arrives_before_its_parent_is_put_under_it_when_the_parent_comes(self):
+        goal = self.desk.store.create_task(self.dp, "claude", "goal", "all steps checked")
+        self.desk.store.create_task(self.dp, "claude", "step", "done", parent_id=goal)
+        self.desk.sync(self.shared)
+        uid = self.desk.store.db.execute("SELECT uid FROM tasks WHERE id=?", (goal,)).fetchone()[0]
+        [written] = Path(self.shared).rglob(uid + ".json")
+        late = Path(self.tmp, "not-copied-yet.json")
+        os.replace(written, late)  # the carrier has brought the child and not yet the parent
+        self.lap.sync(self.shared)
+        os.replace(late, written)
+        self.lap.sync(self.shared)
+        rows = {r["title"]: r for r in self.lap.store.db.execute("SELECT * FROM tasks")}
+        self.assertEqual(rows["step"]["parent_id"], rows["goal"]["id"])
+
 
 class Projects(Base):
     def test_a_project_with_no_folder_here_waits_and_moves_when_it_is_mapped(self):

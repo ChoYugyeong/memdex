@@ -448,7 +448,7 @@ def merge_tasks(store: Store, project: Project, folder: str, source: str = "anot
     now = now or time.time()
     report: dict[str, Any] = {"added": 0, "updated": 0, "unchanged": 0, "invalid": 0, "skipped": 0,
                               "conflicts": [], "renumbered": []}
-    parents = []
+    parents, orphans = [], []
     text, stamp, number = sync._text, sync._timestamp, sync._optional_number
     with write_transaction(db):
         for payload in sync._load(folder, "tasks"):
@@ -516,10 +516,13 @@ def merge_tasks(store: Store, project: Project, folder: str, source: str = "anot
                     report["updated"] += 1
                 else:
                     report["unchanged"] += 1
+                    if existing["parent_id"] is None and isinstance(payload.get("parent_uid"), str):
+                        # It arrived before its parent did (a carrier copies files in any order).
+                        orphans.append((task_id, payload["parent_uid"]))
                     continue
             if isinstance(payload.get("parent_uid"), str):
                 parents.append((task_id, payload["parent_uid"]))
-        for task_id, parent_uid in parents:
+        for task_id, parent_uid in parents + orphans:
             parent = db.execute("SELECT id FROM tasks WHERE uid=? AND project=?", (parent_uid, project.key)).fetchone()
             if parent and parent["id"] != task_id:
                 db.execute("UPDATE tasks SET parent_id=? WHERE id=? AND project=?", (parent["id"], task_id, project.key))
