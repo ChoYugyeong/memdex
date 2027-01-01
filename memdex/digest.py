@@ -49,6 +49,13 @@ STOPWORDS = {
     "lines", "note", "notes", "memdex", "this", "there", "here", "now", "all", "any", "one",
 }
 TOKEN_RE = re.compile(r"[a-z0-9_']+")
+ATTRIBUTION = r"\b(?:says|states)[ \t]*:[ \t]*"
+# A closing quote ends the citation even when the author's own advice follows on the same line.
+CITATION_RE = re.compile(
+    rf"(?:{ATTRIBUTION})?"
+    r"""(?:"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|‘[^’\n]*’|`[^`\n]*`)"""
+    rf"|{ATTRIBUTION}[^.!?;\r\n]*"
+)
 
 
 def _refs(note) -> set:
@@ -64,7 +71,12 @@ def _polarized(text: str) -> tuple[set, set]:
     "without" is the one cue that usually argues FOR the thing it names ("without WAL, two writers
     deadlock"), so when the window contains a bad outcome it counts as asserted instead.
     """
-    raw = TOKEN_RE.findall((text or "").lower())
+    def skip_warning(match: re.Match) -> str:
+        # Remove the warning as a whole. Keep quoted names in instructions like 'never use "sync"'.
+        citation = match[0]
+        return " " if NEGATION_CUES.intersection(re.findall(r"\w+", citation)) else citation
+
+    raw = TOKEN_RE.findall(CITATION_RE.sub(skip_warning, (text or "").lower()))
     asserted: set = set()
     negated: set = set()
     i = 0

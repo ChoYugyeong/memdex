@@ -98,6 +98,8 @@ All notable changes to memdex are listed here. The format follows
   context and `tasks(action=list)` are unchanged.
 
 ### Fixed
+- `memdex contradictions` skips warnings in quotes or attributed with `says:` or `states:`.
+  A separate instruction after the citation still counts.
 - **Opening the database no longer waits for the write lock.** Every open ran two repair `UPDATE`s that
   matched no row and still took the lock, so a brief, a hook or a new MCP server waited behind whichever
   process was writing and failed with `database is locked` after ten seconds. It now looks first and
