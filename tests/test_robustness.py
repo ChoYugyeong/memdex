@@ -168,6 +168,7 @@ class SearchWildcardTests(Base):
         self.assertEqual(found, {first, second})
 
     def test_mixed_query_still_prefers_a_note_matching_every_term(self):
+        self.store.embedding = False  # keyword ranking, whatever MEMDEX_EMBED says on this machine
         self.store.add_note(self.project, "note", "Alpha", "quasar only", "test")
         self.store.add_note(self.project, "note", "Bravo", "xy only", "test")
         combined = self.store.add_note(self.project, "note", "Charlie", "quasar and xy", "test")

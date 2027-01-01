@@ -23,6 +23,7 @@ class Base(unittest.TestCase):
         os.makedirs(self.root)
         Path(self.root, "app.py").write_text("def main():\n    pass\n", encoding="utf-8")
         self.store = Store(os.path.join(self.tmp, "db", "memdex.db"))
+        self.store.embedding = False  # keyword ranking is what is tested, whatever MEMDEX_EMBED says here
         self.project = projects.resolve(self.root)
 
     def tearDown(self):
@@ -84,7 +85,6 @@ class OtherProjectTests(Base):
     def test_feedback_terms_come_from_this_projects_file_not_a_namesake_elsewhere(self):
         # The top hit's text was looked up by path alone, so with two projects holding a guide.md the
         # expansion words could come from the other project's file and pull in results for its subject.
-        self.store.embedding = False
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
         Path(other, "guide.md").write_text("# Zebra quantum payroll\n\n## Zebra payroll quantum\n", encoding="utf-8")
