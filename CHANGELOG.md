@@ -5,6 +5,16 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **The Reason guard lets a message reach another of your computers.** `python -m memdex.reason_guard
+  --trust PERSON@MACHINE` adds a machine that is on your Reason network to a list kept in
+  `~/.memdex/reason-remote.json` (`--untrust` drops it, `--trusted` lists them). A send to
+  `person/session@machine` on a listed machine goes through when exactly one session of that name is
+  listed there; it needs no shared memdex task, because the other computer's chats cannot be bound from
+  here. The sender must still be one native chat, a reply must match the original message's two ends,
+  and wildcards, unlisted names and machines nobody trusted are refused as before. Sends between chats
+  on one machine are unchanged.
+
 ### Changed
 - **A lock belongs to a session, not to an agent name.** Two Claude sessions in one checkout are both
   `claude@repo`, so the second one's `claim --exclusive` succeeded, replaced the first one's row, its edits

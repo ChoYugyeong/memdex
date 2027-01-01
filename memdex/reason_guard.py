@@ -46,10 +46,16 @@ def provider_family(agent):
     return "dsh" if base.startswith("dsh-") else aliases.get(base, base)
 
 
+ADDRESS = re.compile(r"([^/@\s*]+)/([^/@\s*]+)(?:@([^/@\s*]+))?")
+MACHINE = re.compile(r"([^/@\s*]+)@([^/@\s*]+)")
+
+
 class Guard:
-    def __init__(self, backend, reason_db, memdex_db, ledger, inventory=None):
+    def __init__(self, backend, reason_db, memdex_db, ledger, inventory=None, trusted=None):
         self.backend, self.reason_db, self.memdex_db = backend, reason_db, memdex_db
         self.inventory = inventory
+        # Machines the user chose to reach: a JSON file beside the ledger, read on every send.
+        self.trusted = Path(trusted) if trusted else Path(ledger).with_name("reason-remote.json")
         self.lock = threading.Lock()
         self.local = threading.local()
         Path(ledger).parent.mkdir(parents=True, exist_ok=True)
@@ -63,10 +69,11 @@ class Guard:
     def close(self):
         self.db.close()
 
-    def who(self):
+    def who(self, everything=False):
         if self.inventory is not None:
             return self.inventory()
-        p = subprocess.run([self.backend, "who", "--json"], capture_output=True, timeout=8,
+        p = subprocess.run([self.backend, "who", "--json"] + (["--all"] if everything else []),
+                           capture_output=True, timeout=8,
                            env=getattr(self.local, "environment", None),
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if p.returncode:
@@ -118,10 +125,99 @@ class Guard:
     def address(value, person, machine):
         if not isinstance(value, str) or len(value) > 256:
             raise Refused("use one exact person/session address")
-        match = re.fullmatch(r"([^/@\s*]+)/([^/@\s*]+)(?:@([^/@\s*]+))?", value)
+        match = ADDRESS.fullmatch(value)
         if not match or match[1] != person or (match[3] and match[3] != machine):
             raise Refused("destination has no verifiable local native metadata; broadcasts/remote guesses refused")
         return match[2]
+
+    def trusted_machines(self):
+        """(person, machine) pairs the user trusted. A missing file is an empty list; a broken one refuses."""
+        try:
+            raw = json.loads(self.trusted.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError) as exc:
+            raise Refused("the trusted-machine list cannot be read; no remote send was attempted") from exc
+        entries = raw.get("machines") if isinstance(raw, dict) else None
+        if not isinstance(entries, list) or any(not isinstance(e, str) or not MACHINE.fullmatch(e) for e in entries):
+            raise Refused("the trusted-machine list is malformed; no remote send was attempted")
+        return {tuple(e.split("@")) for e in entries}
+
+    def trust(self, value, add=True):
+        """The user's own command: add or drop one person@machine. Adding needs the machine on the network."""
+        if not isinstance(value, str) or not MACHINE.fullmatch(value):
+            raise Refused("name one machine as person@machine, as `reason network team` lists it")
+        pair = tuple(value.split("@"))
+        snapshot = self.who()
+        if add:
+            if pair == (snapshot.get("person"), snapshot.get("machine")):
+                raise Refused("that is this machine; its own sessions need a shared memdex task, not trust")
+            known = {(m.get("person"), m.get("machine")) for m in snapshot.get("machines", [])}
+            if pair not in known:
+                raise Refused("no such machine on this Reason network; join it first (`reason network team`)")
+        machines = self.trusted_machines()
+        machines.add(pair) if add else machines.discard(pair)
+        self.trusted.parent.mkdir(parents=True, exist_ok=True)
+        scratch = self.trusted.with_name(self.trusted.name + ".tmp")
+        scratch.write_text(json.dumps({"machines": sorted("@".join(m) for m in machines)}, ensure_ascii=False,
+                                      indent=1) + "\n", encoding="utf-8")
+        os.replace(scratch, self.trusted)
+        return sorted("@".join(m) for m in machines)
+
+    def remote(self, args, ids, snapshot, destination):
+        """A session on a machine the user trusted. Its chat cannot be bound to a memdex task from here, so
+        the exact listed session on that machine stands in for the binding; the source is still native."""
+        person, name, machine = destination
+        task = args.get("task_id")
+        with readonly(self.reason_db) as db:
+            db.row_factory = sqlite3.Row
+            source = self.source(db.execute("SELECT name,key,agent FROM sessions").fetchall(), snapshot, ids)
+            reply, original = args.get("reply_to"), None
+            if reply is not None:
+                original = db.execute("SELECT sender,recipient FROM messages WHERE id=?", (reply,)).fetchone()
+                if original is None:
+                    raise Refused("reply origin is unknown; no new recipient will be guessed")
+        native_id(source["key"])
+        listed = [s for s in self.who(everything=True).get("sessions", [])
+                  if (s.get("person"), s.get("name"), s.get("machine")) == destination and not s.get("is_me")]
+        if len(listed) != 1:
+            raise Refused(f"no session named {name} is listed on {person}@{machine}; copy the address from "
+                          "list_team (all=true also lists ones that went offline); no nearest match is used")
+        if original is not None:
+            ends = []
+            for end in (original["sender"], original["recipient"]):
+                match = ADDRESS.fullmatch(end or "")
+                if not match:
+                    raise Refused("reply origin has an unreadable endpoint; no new recipient will be guessed")
+                ends.append(match.groups())
+            mine = (snapshot.get("person"), source["name"])
+            if not any(a[:2] == mine and a[2] in (None, snapshot.get("machine"))
+                       and b[:2] == (person, name) and b[2] in (None, machine)
+                       for a, b in (ends, ends[::-1])):
+                raise Refused("reply recipient does not match the original message endpoints")
+        project = None
+        if task is not None:
+            try:
+                project, task = self.scopes(source["key"], task)
+            except Refused as exc:
+                raise Refused("source " + source["name"] + ": " + str(exc)) from exc
+        return {"source": source["key"], "target": f"remote:{person}/{name}@{machine}", "project": project,
+                "task_id": task, "basis": "trusted remote machine"}
+
+    @staticmethod
+    def source(rows, snapshot, ids):
+        own = [r for r in snapshot.get("sessions", []) if r.get("is_me")]
+        if ids:
+            sources = [r for r in rows if r["key"] and r["key"].partition(":")[2] == ids[0]]
+            if len(own) != 1 or len(sources) != 1 or sources[0]["name"] != own[0].get("name"):
+                raise Refused("host/backend native identity mismatch; reconnect in the intended chat")
+        else:
+            # Reason itself resolves the calling native session from the host process environment.
+            # Neither the recipient nor the model supplies this identity.
+            sources = [r for r in rows if len(own) == 1 and r["name"] == own[0].get("name")]
+        if len(sources) != 1:
+            raise Refused("source native session is missing/ambiguous; no nearest/idle fallback")
+        return sources[0]
 
     def scopes(self, key, expected_task=None):
         raw_id = native_id(key)
@@ -155,7 +251,6 @@ class Guard:
             raise Refused("source session_id must come from host metadata, not model arguments")
         snapshot = self.who()
         person, machine = snapshot.get("person"), snapshot.get("machine")
-        target_name = self.address(args.get("to"), person, machine)
         task = args.get("task_id")
         if task is not None and (type(task) is not int or task <= 0):
             raise Refused("task_id must be a positive integer")
@@ -164,22 +259,22 @@ class Guard:
         if ids and any(not isinstance(i, str) or not i.strip() or len(i) > 512 or not i.isprintable()
                        or i != ids[0] for i in ids):
             raise Refused("conflicting or invalid host native IDs")
+        to = args.get("to")
+        match = ADDRESS.fullmatch(to) if isinstance(to, str) and len(to) <= 256 else None
+        if match and match[3] and (match[1], match[3]) != (person, machine):
+            if (match[1], match[3]) not in self.trusted_machines():
+                raise Refused(f"{match[1]}@{match[3]} is another machine the user has not trusted; only the user "
+                              f"adds one: python -m memdex.reason_guard --trust {match[1]}@{match[3]}")
+            return self.remote(args, ids, snapshot, (match[1], match[2], match[3]))
+        target_name = self.address(to, person, machine)
         with readonly(self.reason_db) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute("SELECT name,key,agent FROM sessions").fetchall()
             targets = [r for r in rows if r["name"] == target_name]
-            own = [r for r in snapshot.get("sessions", []) if r.get("is_me")]
-            if ids:
-                sources = [r for r in rows if r["key"] and r["key"].partition(":")[2] == ids[0]]
-                if len(own) != 1 or len(sources) != 1 or sources[0]["name"] != own[0].get("name"):
-                    raise Refused("host/backend native identity mismatch; reconnect in the intended chat")
-            else:
-                # Reason itself resolves the calling native session from the host process environment.
-                # Neither the recipient nor the model supplies this identity.
-                sources = [r for r in rows if len(own) == 1 and r["name"] == own[0].get("name")]
-            if len(targets) != 1 or len(sources) != 1:
-                raise Refused("source or destination native session is missing/ambiguous; no nearest/idle fallback")
-            source, target = sources[0], targets[0]
+            source = self.source(rows, snapshot, ids)
+            if len(targets) != 1:
+                raise Refused("destination native session is missing/ambiguous; no nearest/idle fallback")
+            target = targets[0]
             if source["key"] == target["key"]:
                 raise Refused("destination is your own native chat")
             source_id, target_id = native_id(source["key"]), native_id(target["key"])
@@ -239,7 +334,10 @@ GUIDANCE = ("\nLocal routing guard is active. New work requires the exact native
             "bound to the same open memdex project/task ID via session_routes(task_id=…). Titles, cwd=C:/Dev, "
             "idle status and agent names do not prove task assignment. Missing metadata is a refusal. "
             "Do not bypass refusals with the Reason binary, CLI, broadcasts or another chat. Replies must "
-            "match the original message endpoints and an approved or currently same-task conversation.")
+            "match the original message endpoints and an approved or currently same-task conversation. "
+            "A session on another machine is reachable only as its exact person/session@machine from "
+            "list_team, and only on a machine the user trusted; it needs no task_id. Trusting a machine is "
+            "the user's decision: never add one yourself.")
 
 
 def decorate(message):
@@ -334,7 +432,8 @@ def proxy(guard):
                             if "id" not in msg:
                                 raise Refused("send_message requires a request ID")
                             proof = guard.authorize(args, meta)
-                            guard.audit(args.get("to"), True, "native project/task binding verified")
+                            guard.audit(args.get("to"), True,
+                                        proof.get("basis", "native project/task binding verified"))
                         child = get_channel(key, environment)
                         if proof:
                             with pending_lock:
@@ -369,10 +468,21 @@ def main():
     p.add_argument("--ledger", default=str(Path.home() / ".memdex/reason-guard.db"))
     p.add_argument("--check", help="only validate this destination, never send")
     p.add_argument("--task-id", type=int)
+    p.add_argument("--trust", metavar="PERSON@MACHINE", help="let sends reach sessions on this other machine")
+    p.add_argument("--untrust", metavar="PERSON@MACHINE", help="stop sends to this machine")
+    p.add_argument("--trusted", action="store_true", help="list the machines sends may reach")
     a = p.parse_args()
     guard = Guard(a.backend, a.reason_db, a.memdex_db, a.ledger)
     try:
-        if a.check:
+        if a.trust or a.untrust or a.trusted:
+            try:
+                machines = (guard.trust(a.trust or a.untrust, add=bool(a.trust)) if a.trust or a.untrust
+                            else sorted("@".join(m) for m in guard.trusted_machines()))
+            except (Refused, OSError, subprocess.SubprocessError, ValueError) as exc:
+                print("REFUSED: " + str(exc))
+                return 2
+            print("\n".join(machines) if machines else "no trusted machine")
+        elif a.check:
             try:
                 print(json.dumps(guard.authorize({"to": a.check, "task_id": a.task_id}, {})))
             except Refused as exc:
