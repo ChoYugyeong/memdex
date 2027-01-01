@@ -217,3 +217,18 @@ class MigrationTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseByPathTests(Base):
+    def test_a_lock_is_released_by_the_path_it_was_taken_with(self):
+        # A claim is stored project-relative. Release compared the argument as typed, so a lock taken
+        # with an absolute path (what MCP clients usually send) answered "released 0" and stayed for
+        # its full two hours.
+        session = Session(self.store, agent_name="claude")
+        session.cwd = self.root
+        for typed in (os.path.join(self.root, "a.py"), "./a.py", os.path.join(".", "a.py")):
+            self.assertIn("claimed 1", session.claim(paths=[typed], intent="edit", exclusive=True))
+            self.assertEqual(session.claim(paths=[typed], release=True), "released 1 claim(s).")
+            self.assertEqual(self.store.active_claims(self.project), [])
+        session.claim(paths=["."], intent="all", exclusive=True)
+        self.assertEqual(session.claim(paths=["."], release=True), "released 1 claim(s).")

@@ -1128,7 +1128,10 @@ class Session:
               refresh: bool = False) -> str:
         if release:
             # force: also what other sessions of this agent hold, for one that died with its lock.
-            n = self.store.release(self.project, self.agent, paths, "" if force else self.claim_session)
+            # The same spelling a claim accepts: it is stored project-relative, so an absolute path or
+            # another case has to be resolved here too, or the lock it names is never found.
+            named = [("" if str(p).strip() in (".", "*") else to_rel(self.project, p) or p) for p in paths or []]
+            n = self.store.release(self.project, self.agent, named or None, "" if force else self.claim_session)
             return f"released {n} claim(s)."
         if not paths:
             return render_claims(self.store.active_claims(self.project)) or "no active claims."
