@@ -5,6 +5,13 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A walkthrough and a skill for linking machines.** `docs/multi-machine.md` takes two machines from
+  nothing to a working `memdex sync` with Syncthing as the folder carrier (a Windows script,
+  `skills/memdex-link/scripts/link-syncthing.ps1`, and the equivalent commands for macOS and Linux), and
+  covers sharing Claude Code chat history the same way. The skill `skills/memdex-link` gives agents the
+  same procedure, the daily checks and the common failures.
+
 ## [0.9.0] - 2027-01-01
 
 ### Fixed

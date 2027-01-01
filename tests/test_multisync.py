@@ -522,5 +522,31 @@ class Command(Base):
         self.desk.store, self.lap.store = Store(self.desk.db), Store(self.lap.db)
 
 
+class Guide(unittest.TestCase):
+    """The walkthrough and the skill name things that exist."""
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_skill_parses_and_its_script_and_guide_are_there(self):
+        from memdex import skills
+        name, desc = skills.parse(os.path.join(self.ROOT, "skills", "memdex-link", "SKILL.md"))
+        self.assertEqual(name, "memdex-link")
+        self.assertIn("memdex sync", desc)
+        for rel in ("skills/memdex-link/scripts/link-syncthing.ps1", "docs/multi-machine.md"):
+            self.assertTrue(os.path.isfile(os.path.join(self.ROOT, *rel.split("/"))), rel)
+
+    def test_guide_uses_only_flags_the_command_has(self):
+        import re
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            main(["sync", "--help"])
+        known = set(re.findall(r"--[a-z-]+", out.getvalue()))
+        text = open(os.path.join(self.ROOT, "docs", "multi-machine.md"), encoding="utf-8").read()
+        used = set(re.findall(r"memdex sync[^\n`]*", text))
+        flags = {f for line in used for f in re.findall(r"--[a-z-]+", line)}
+        self.assertTrue(flags)
+        self.assertLessEqual(flags, known)
+
+
 if __name__ == "__main__":
     unittest.main()
