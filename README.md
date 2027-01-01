@@ -629,6 +629,8 @@ memdex skills inspect deploy            # human review of the local skill bundle
 memdex skills approve deploy            # review bundle, then type its exact SHA-256 interactively
 ```
 
+Setting up the folder between two machines, step by step: [docs/multi-machine.md](docs/multi-machine.md).
+
 Before following a skill, use `skills show` to review its scope, requested tools, bundle hash, local referenced
 files and hazard findings. Descriptions and invoke hints are also untrusted data. Unapproved instructions are
 withheld from MCP callers. A human can use `memdex skills inspect` to review the bundle and `memdex skills
