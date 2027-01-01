@@ -181,40 +181,64 @@ def _toml_block(entry: dict, agent: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+_TOML_HEAD = re.compile(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?$")
+_TOML_NAME = r"""(?:"%s"|'%s'|%s)""" % (SERVER, SERVER, SERVER)
+_TOML_OURS = re.compile(r"^mcp_servers\s*\.\s*%s\s*(?:\..*)?$" % _TOML_NAME)
+_TOML_INLINE = (re.compile(r"^\s*%s\s*[.=]" % _TOML_NAME),                      # under [mcp_servers]
+                re.compile(r"^\s*mcp_servers\s*\.\s*%s\s*[.=]" % _TOML_NAME))  # before any table
+
+
+def _toml_scan(text: str) -> tuple:
+    """(lines with whether each belongs to memdex's tables, whether memdex is written as a key instead).
+
+    The table is memdex's however its header is spelled (`[mcp_servers."memdex"]`, a trailing comment),
+    and so are its sub-tables (`[mcp_servers.memdex.env]`, the form Codex itself writes).
+    """
+    lines, table, ours, inline = [], None, False, False
+    for line in text.splitlines(True):
+        head = _TOML_HEAD.match(line)
+        if head:
+            table = re.sub(r"\s+", "", head.group(1))
+            ours = bool(_TOML_OURS.match(head.group(1)))
+        elif line.lstrip().startswith("[["):
+            table, ours = "[[", False
+        elif (table == "mcp_servers" and _TOML_INLINE[0].match(line)) or (
+                table is None and _TOML_INLINE[1].match(line)):
+            inline = True
+        lines.append((line, ours))
+    return lines, inline
+
+
 def merge_toml(path: str, entry: dict, agent: str = "", remove: bool = False) -> tuple:
     """Append (or cut) one `[mcp_servers.memdex]` table. The rest of the file is copied byte for byte."""
-    marker = f"[mcp_servers.{SERVER}]"
     existing = ""
     if os.path.exists(path):
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8", newline="") as f:  # newline="": CRLF stays CRLF
                 existing = f.read()
         except (OSError, UnicodeDecodeError) as e:
             # Same rule as the JSON path: a file that is not plain UTF-8 text is not ours to rewrite.
             return ("skipped", f"not readable text ({e})")
-    has_table = any(line.strip() == marker for line in existing.splitlines())
+    lines, inline = _toml_scan(existing)
+    has_table = any(ours for _, ours in lines)
     if remove:
+        if inline:
+            return ("skipped", "memdex is written as a key under mcp_servers, not as its own table; "
+                               "remove that line by hand")
         if not has_table:
             return ("unchanged", "no memdex table")
-        kept, skipping = [], False
-        for line in existing.splitlines(True):
-            if line.strip() == marker:
-                skipping = True
-                continue
-            if skipping and line.lstrip().startswith("["):
-                skipping = False
-            if not skipping:
-                kept.append(line)
-        _write_text(path, "".join(kept))
+        _write_text(path, "".join(line for line, ours in lines if not ours))
         return ("removed", "dropped the memdex table")
-    if has_table:
+    if has_table or inline:
+        # Appending a second definition makes the whole file invalid TOML, and Codex then loads none of it.
         return ("unchanged", "already configured")
-    block = _toml_block(entry, agent)
+    eol = "\r\n" if "\r\n" in existing else "\n"
+    block = _toml_block(entry, agent).replace("\n", eol)
     body = existing
     if body and not body.endswith("\n"):
-        body += "\n"
+        body += eol
     if body:
-        body += "\n"
+        body += eol
     _write_text(path, body + block)
     return ("updated", "appended [mcp_servers.memdex]")
 

@@ -159,6 +159,55 @@ class CodexTomlTests(Base):
         self.assertIn('model = "gpt-5"', text)
 
 
+    def test_remove_takes_the_sub_tables_codex_writes_with_it(self):
+        # Only the first table was cut: [mcp_servers.memdex.env] stayed and still defined a memdex server,
+        # one with no command.
+        c = self.client("codex", "config.toml", fmt="toml")
+        Path(c.path).write_text('model = "gpt-5"\n\n[mcp_servers.memdex]\ncommand = "memdex"\n\n'
+                                '[mcp_servers.memdex.env]\nMEMDEX_AGENT = "codex"\n\n'
+                                '[mcp_servers.other]\ncommand = "x"\n', encoding="utf-8")
+        self.assertEqual(connect.merge_toml(c.path, self.entry, remove=True)[0], "removed")
+        text = Path(c.path).read_text(encoding="utf-8")
+        self.assertNotIn("memdex", text.lower().replace("memdex_agent", ""))
+        self.assertNotIn("MEMDEX_AGENT", text)
+        self.assertIn('[mcp_servers.other]\ncommand = "x"\n', text)
+
+    def test_a_table_spelled_another_way_is_not_defined_a_second_time(self):
+        # A second definition makes the file invalid TOML, and Codex then loads none of its config.
+        for spelled in ('[mcp_servers.memdex] # added by hand\ncommand = "memdex"\n',
+                        '[mcp_servers."memdex"]\ncommand = "memdex"\n',
+                        '[ mcp_servers . memdex ]\ncommand = "memdex"\n',
+                        '[mcp_servers]\nmemdex = { command = "memdex" }\n',
+                        'mcp_servers.memdex.command = "memdex"\n'):
+            c = self.client("codex", "config.toml", fmt="toml")
+            Path(c.path).write_text(spelled, encoding="utf-8")
+            self.assertEqual(connect.merge_toml(c.path, self.entry, "qa"), ("unchanged", "already configured"),
+                             spelled)
+            self.assertEqual(Path(c.path).read_text(encoding="utf-8"), spelled)
+        # a key is not a table to cut: say so rather than report a removal that did not happen
+        self.assertEqual(connect.merge_toml(c.path, self.entry, remove=True)[0], "skipped")
+        self.assertEqual(Path(c.path).read_text(encoding="utf-8"), spelled)
+
+    def test_another_servers_key_named_memdex_is_not_ours(self):
+        c = self.client("codex", "config.toml", fmt="toml")
+        Path(c.path).write_text('[profiles.fast]\nmemdex = true\n\n[mcp_servers.memdexter]\ncommand = "x"\n',
+                                encoding="utf-8")
+        self.assertEqual(connect.merge_toml(c.path, self.entry, "qa")[0], "updated")
+        self.assertEqual(connect.merge_toml(c.path, self.entry, remove=True)[0], "removed")
+        self.assertEqual(Path(c.path).read_text(encoding="utf-8").rstrip("\n"),
+                         '[profiles.fast]\nmemdex = true\n\n[mcp_servers.memdexter]\ncommand = "x"')
+
+    def test_a_crlf_file_keeps_its_line_endings(self):
+        c = self.client("codex", "config.toml", fmt="toml")
+        Path(c.path).write_bytes(b'model = "gpt-5"\r\n\r\n[profiles.fast]\r\nmodel = "mini"\r\n')
+        connect.merge_toml(c.path, self.entry, "qa")
+        raw = Path(c.path).read_bytes()
+        self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
+        self.assertTrue(raw.startswith(b'model = "gpt-5"\r\n\r\n[profiles.fast]\r\nmodel = "mini"\r\n'))
+        connect.merge_toml(c.path, self.entry, remove=True)
+        self.assertEqual(Path(c.path).read_bytes().rstrip(), b'model = "gpt-5"\r\n\r\n[profiles.fast]\r\nmodel = "mini"')
+
+
 class DeepSeekHarnessTests(Base):
     def dsh_client(self, filename="cordis.patch.yml"):
         d = os.path.join(self.home, "profiles", "desktop")
