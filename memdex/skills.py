@@ -982,9 +982,12 @@ def recommendations(store, project_root: Optional[str]) -> list[dict[str, Any]]:
     path = os.path.join(project_root or "", RECOMMEND_FILE)
     try:
         with open(path, "r", encoding="utf-8") as f:
-            names = [str(n).strip() for n in (json.load(f).get("recommend") or []) if str(n).strip()]
+            data = json.load(f)
     except (OSError, ValueError):
         return []
+    # The file is the repository's, not memdex's: anything but {"recommend": [...]} recommends nothing.
+    listed = data.get("recommend") if isinstance(data, dict) else None
+    names = [str(n).strip() for n in (listed if isinstance(listed, list) else []) if str(n).strip()]
     known = {r["name"] for r in store.db.execute("SELECT DISTINCT name FROM skills")}
     return [{"name": n, "known": n in known} for n in names]
 

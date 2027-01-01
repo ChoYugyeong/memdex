@@ -539,6 +539,16 @@ class RecommendTests(Base):
         recs = skills.recommendations(self.store, self.root)
         self.assertEqual([(r["name"], r["known"]) for r in recs], [("office", True), ("slides", False)])
 
+    def test_a_recommendation_file_that_is_not_the_expected_object_recommends_nothing(self):
+        # The file belongs to the repository. `[]` there raised out of every agent's brief.
+        path = Path(self.root, ".memdex", "skills.json")
+        path.parent.mkdir(parents=True)
+        for text in ("[]", '{"recommend": 5}', '"x"', "null", '{"recommend": {"a": 1}}'):
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(skills.recommendations(self.store, self.root), [], text)
+        path.write_text("[]", encoding="utf-8")
+        self.assertIsInstance(self.session().brief(), str)
+
     def test_the_cli_recommend_action_writes_and_lists(self):
         code, out = self.cli("skills", "recommend", "office", "slides")
         self.assertEqual(code, 0)
