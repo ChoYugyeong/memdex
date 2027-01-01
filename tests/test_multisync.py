@@ -299,6 +299,24 @@ class Tasks(Base):
         self.assertEqual(self.lap.store.task_rows(self.lp), [])
 
 
+class Regressions(Base):
+    def test_a_replaced_note_stops_being_current_on_the_other_machine_in_the_quick_pass(self):
+        # Replacing a note does not edit the old one, so the quick pass (what every brief runs) never sent
+        # it again and the other machine went on treating both the old and the new note as current.
+        old = self.note(self.desk, self.dp, "deploy with script A", kind="decision")
+        self.desk.store.db.execute("UPDATE notes SET created_at=created_at-600, updated_at=updated_at-600")
+        self.desk.store.db.commit()
+        self.both()
+        self.desk.store.add_note(self.dp, "decision", "deploy with script B", "body", "claude", [], supersedes=old)
+        self.desk.sync(self.shared, full=False)
+        self.lap.sync(self.shared, full=False)
+        rows = {r["title"]: r["superseded_by"] for r in self.lap.store.db.execute("SELECT * FROM notes")}
+        self.assertIsNotNone(rows["deploy with script A"])
+        self.assertIsNone(rows["deploy with script B"])
+        found = [h["title"] for h in self.lap.store.search(self.lp, "deploy script", kinds=["decision"])]
+        self.assertEqual(found, ["deploy with script B"])
+
+
 class Projects(Base):
     def test_a_project_with_no_folder_here_waits_and_moves_when_it_is_mapped(self):
         only = self.desk.folder("work", "desk-only")

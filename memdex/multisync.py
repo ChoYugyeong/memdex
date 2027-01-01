@@ -388,8 +388,10 @@ def export(store: Store, directory: str, me: dict, ids: dict[str, str], since: f
         name = names.get(pid) if key.startswith("sync:") else os.path.basename(key.rstrip("\\/"))
         name = name or pid
         listed[pid] = {"key": key, "name": name}
-        for row in db.execute("SELECT * FROM notes WHERE project=? AND COALESCE(updated_at, created_at, 0)>=?",
-                              (key, since)).fetchall():
+        # A note that was replaced is not itself edited: it changes when its replacement is written.
+        for row in db.execute("SELECT * FROM notes WHERE project=? AND (COALESCE(updated_at, created_at, 0)>=? "
+                              "OR superseded_by IN (SELECT id FROM notes WHERE project=? AND created_at>=?))",
+                              (key, since, key, since)).fetchall():
             if row["uid"]:
                 record("notes", folder, row["uid"], sync.note_payload(store, row, name), row["title"] or "")
         for row in db.execute(
