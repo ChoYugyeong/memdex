@@ -5,6 +5,8 @@ All notable changes to memdex are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
 ### Fixed
 - `memdex merge` stored the text of an imported note where its embedding belongs when an embedding model
   was set, and the next semantic search in that project failed with a `TypeError`.
