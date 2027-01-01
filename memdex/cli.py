@@ -360,6 +360,23 @@ def cmd_sessions(args) -> int:
     return 0
 
 
+def _wake_argv(command: str) -> list:
+    """The wake command as a program and its arguments, in a form this system can start.
+
+    POSIX splitting treats a backslash as an escape, so `C:\\Tools\\agent.exe -p go` lost its separators on
+    Windows, and CreateProcess does not look a bare name up among the .cmd shims npm installs (claude.cmd,
+    codex.cmd): neither could be started there.
+    """
+    if os.name != "nt":
+        return shlex.split(command)
+    argv = [a[1:-1] if len(a) >= 2 and a[0] == a[-1] and a[0] in "\"'" else a
+            for a in shlex.split(command, posix=False)]
+    if argv:
+        argv[0] = shutil.which(argv[0]) or argv[0]
+    from .connect import _launchable
+    return _launchable(argv)
+
+
 def cmd_wake(args) -> int:
     """Open a new session for an agent that has work waiting and no live session.
 
@@ -399,7 +416,7 @@ def cmd_wake(args) -> int:
     env = dict(os.environ)
     env["MEMDEX_AGENT"] = agent
     try:
-        proc = subprocess.run(shlex.split(args.command), cwd=s.project.root, env=env)
+        proc = subprocess.run(_wake_argv(args.command), cwd=s.project.root, env=env)
     except OSError as e:
         print(f"could not start {args.command.split()[0]}: {e}")
         return 2

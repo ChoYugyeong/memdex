@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from memdex import project as projects
 from memdex.cli import main
@@ -106,6 +107,24 @@ class WakeTests(Base):
         self.assertEqual(code, 0)
         self.assertTrue(os.path.isfile(marker))
         self.assertEqual(Path(marker).read_text(), "woke")
+
+    @unittest.skipUnless(os.name == "nt", "how Windows starts a program")
+    def test_on_windows_a_plain_path_and_a_cmd_shim_can_be_started(self):
+        # POSIX splitting ate the backslashes of an unquoted path, and CreateProcess does not find the
+        # .cmd shims npm installs (claude.cmd, codex.cmd) by bare name: "could not start", exit 2.
+        import sys
+        self.store.post(self.project, "codex@proj", "the build is red", "claude")
+        marker = os.path.join(self.tmp, "woke.txt")
+        code, out = self.cli("claude", "wake", "--command",
+                             f"{sys.executable} -c \"open(r'{marker}', 'w').write('path')\"")
+        self.assertEqual((code, Path(marker).read_text()), (0, "path"), out)
+        shims = os.path.join(self.tmp, "shims")
+        os.makedirs(shims)
+        Path(shims, "fakeagent9.cmd").write_text("@echo off\r\necho %2> \"%~dp0said.txt\"\r\n", encoding="ascii")
+        with mock.patch.dict(os.environ, {"PATH": shims + os.pathsep + os.environ.get("PATH", "")}):
+            code, out = self.cli("claude", "wake", "--command", "fakeagent9 -p 'brief'")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(Path(shims, "said.txt").read_text().strip(), "brief")
 
     def test_a_handoff_from_someone_else_is_waiting_work(self):
         self.cli("codex", "handoff", "done", "--next", "wire timeout")
