@@ -1391,7 +1391,7 @@ class Store:
         # hits are relevant, and words borrowed from incidental matches only add more of them.
         if first and kw == 1.0:
             excluded = set(re.findall(r"\w+", " ".join([query] + cues).lower()))
-            feedback = self._feedback_terms(first, exclude=excluded)
+            feedback = self._feedback_terms(first, exclude=excluded, project=project)
             if feedback:
                 expanded = eligible(self._fts_hits(project, " ".join(feedback), limit * 4, op_first="OR",
                                                    note_kinds=note_kinds, as_of=as_of, valid_at=valid_at,
@@ -1470,14 +1470,22 @@ class Store:
             })
         return out
 
-    def _hit_text(self, src: str, ref: str) -> str:
-        """The indexed text of one hit, for the feedback pass."""
-        row = self.db.execute(
-            "SELECT f.text FROM fts f JOIN fts_map m ON m.rid = f.rowid "
-            "WHERE m.src=? AND m.ref=? LIMIT 1", (src, str(ref))).fetchone()
+    def _hit_text(self, src: str, ref: str, project: Optional[Project] = None) -> str:
+        """The indexed text of one hit, for the feedback pass.
+
+        A path or a note number alone is not one row: every project on the machine has a README.md. The
+        hit is this project's, so its text is read under this project's scope.
+        """
+        sql = "SELECT f.text FROM fts f JOIN fts_map m ON m.rid = f.rowid WHERE m.src=? AND m.ref=?"
+        args: list[Any] = [src, str(ref)]
+        if project is not None:
+            sql += " AND m.scope IN (?, ?)"
+            args += [project.key, project.root]
+        row = self.db.execute(sql + " LIMIT 1", args).fetchone()
         return row[0] if row else ""
 
-    def _feedback_terms(self, hits: list, limit: int = 8, exclude=()) -> list[str]:
+    def _feedback_terms(self, hits: list, limit: int = 8, exclude=(),
+                        project: Optional[Project] = None) -> list[str]:
         """RM3-lite (Lavrenko & Croft 2001): the words the top hits repeat, minus the ones everywhere.
 
         Pure counting, no model: the relevance model is "what the top three results are about", estimated
@@ -1487,7 +1495,7 @@ class Store:
         """
         counts: dict[str, int] = {}
         for src, ref, _ in hits[:3]:
-            for term in re.findall(r"[^\W\d_]{4,}", self._hit_text(src, ref).lower()):
+            for term in re.findall(r"[^\W\d_]{4,}", self._hit_text(src, ref, project).lower()):
                 if term in exclude:
                     continue
                 counts[term] = counts.get(term, 0) + 1

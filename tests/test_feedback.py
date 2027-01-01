@@ -78,3 +78,22 @@ class FeedbackTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OtherProjectTests(Base):
+    def test_feedback_terms_come_from_this_projects_file_not_a_namesake_elsewhere(self):
+        # The top hit's text was looked up by path alone, so with two projects holding a guide.md the
+        # expansion words could come from the other project's file and pull in results for its subject.
+        self.store.embedding = False
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        Path(other, "guide.md").write_text("# Zebra quantum payroll\n\n## Zebra payroll quantum\n", encoding="utf-8")
+        self.store.index(projects.resolve(other))  # indexed first: its row is the one found by path alone
+        Path(self.root, "guide.md").write_text("# Alpha topic\n", encoding="utf-8")
+        Path(self.root, "ledger.md").write_text("# Zebra quantum payroll ledger\n", encoding="utf-8")
+        for n in range(6):
+            Path(self.root, f"filler{n}.md").write_text(f"# Cooking filler number {n}\n", encoding="utf-8")
+        self.store.index(self.project)
+        self.assertEqual(self.titles("alpha topic"), ["guide.md"])
+        self.assertNotIn("zebra", self.store._hit_text("file", "guide.md", self.project).lower())
+
