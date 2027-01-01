@@ -50,7 +50,10 @@ $task = Get-ScheduledTask -TaskName 'Syncthing' -ErrorAction SilentlyContinue
 if (-not $task) {
     Step 'register the logon task "Syncthing" and start it' {
         $action = New-ScheduledTaskAction -Execute $s -Argument "serve --home `"$SyncthingHome`" --no-browser --no-upgrade --log-file `"$SyncthingHome\syncthing.log`""
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+        # The qualified name (MACHINE\user): on a computer named like its account, the bare name is
+        # ambiguous and the registration fails with "The parameter is incorrect".
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable
         Register-ScheduledTask -TaskName 'Syncthing' -Action $action -Trigger $trigger -Settings $settings | Out-Null
         Start-ScheduledTask -TaskName 'Syncthing'
