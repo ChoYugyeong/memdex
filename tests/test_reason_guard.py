@@ -147,6 +147,73 @@ class ReasonGuardTests(unittest.TestCase):
                 self.guard.authorize({"to": destination}, {})
         self.assertEqual(self.guard.authorize({"to": "owner/target@desktop"}, {})["task_id"], self.task)
 
+    def remote_ready(self, trusted=("owner@laptop",), sessions=(("owner", "laptop", "helper"),)):
+        Path(self.tmp.name, "reason-remote.json").write_text(json.dumps({"machines": list(trusted)}))
+        self.snapshot["machines"] = [{"person": "owner", "machine": "desktop"},
+                                     {"person": "owner", "machine": "laptop"}]
+        self.snapshot["sessions"] += [{"person": p, "machine": m, "name": n} for p, m, n in sessions]
+
+    def test_a_listed_session_on_a_trusted_machine_needs_no_task_binding(self):
+        self.remote_ready()
+        proof = self.guard.authorize({"to": "owner/helper@laptop"}, {})
+        self.assertEqual((proof["source"], proof["target"]), ("claude-code:source-id", "remote:owner/helper@laptop"))
+        self.assertEqual((proof["project"], proof["task_id"]), (None, None))
+        self.guard.receipt({"content": [{"type": "text", "text": "message id " + "1" * 26}]}, proof)
+        self.assertEqual(self.guard.db.execute("SELECT target FROM approved").fetchone()[0],
+                         "remote:owner/helper@laptop")
+
+    def test_untrusted_unlisted_or_guessed_remote_destinations_are_refused(self):
+        self.remote_ready(trusted=())
+        with self.assertRaisesRegex(Refused, "not trusted"):
+            self.guard.authorize({"to": "owner/helper@laptop"}, {})
+        self.remote_ready(sessions=())
+        for destination in ("owner/absent@laptop", "owner/helper@tablet", "other/helper@laptop",
+                            "owner/*@laptop", "owner/helper"):
+            with self.subTest(destination=destination), self.assertRaises(Refused):
+                self.guard.authorize({"to": destination}, {})
+        self.snapshot["sessions"].append({"person": "owner", "machine": "laptop", "name": "helper"})
+        with self.assertRaisesRegex(Refused, "no session named"):  # two sessions answer to one name
+            self.guard.authorize({"to": "owner/helper@laptop"}, {})
+
+    def test_remote_send_still_needs_a_native_source_and_an_honest_task(self):
+        self.remote_ready()
+        with self.assertRaisesRegex(Refused, "source source"):
+            self.guard.authorize({"to": "owner/helper@laptop", "task_id": self.task}, {})
+        self.bind("source-id", "claude")
+        self.assertEqual(self.guard.authorize({"to": "owner/helper@laptop", "task_id": self.task}, {})["task_id"],
+                         self.task)
+        with self.assertRaises(Refused):
+            self.guard.authorize({"to": "owner/helper@laptop", "session_id": "source-id"}, {})
+        self.snapshot["sessions"][0]["is_me"] = False
+        with self.assertRaisesRegex(Refused, "source native session"):
+            self.guard.authorize({"to": "owner/helper@laptop"}, {})
+
+    def test_remote_reply_must_match_the_original_endpoints(self):
+        self.remote_ready(sessions=(("owner", "laptop", "helper"), ("owner", "laptop", "bystander")))
+        self.original(id="in", sender="owner/helper@laptop", recipient="owner/source")
+        self.original(id="out", sender="owner/source@desktop", recipient="owner/helper")
+        self.original(id="else", sender="owner/wrong", recipient="owner/helper@laptop")
+        for reply in ("in", "out"):
+            self.assertTrue(self.guard.authorize({"to": "owner/helper@laptop", "reply_to": reply}, {}))
+        for to, reply in (("owner/helper@laptop", "else"), ("owner/bystander@laptop", "in"),
+                          ("owner/helper@laptop", "absent")):
+            with self.subTest(to=to, reply=reply), self.assertRaises(Refused):
+                self.guard.authorize({"to": to, "reply_to": reply}, {})
+
+    def test_trust_is_an_explicit_list_of_machines_on_the_network(self):
+        self.remote_ready(trusted=())
+        for value in ("owner@tablet", "owner@desktop", "laptop", "owner/helper@laptop"):
+            with self.subTest(value=value), self.assertRaises(Refused):
+                self.guard.trust(value)
+        self.assertEqual(self.guard.trust("owner@laptop"), ["owner@laptop"])
+        self.assertTrue(self.guard.authorize({"to": "owner/helper@laptop"}, {}))
+        self.assertEqual(self.guard.trust("owner@laptop", add=False), [])
+        with self.assertRaisesRegex(Refused, "not trusted"):
+            self.guard.authorize({"to": "owner/helper@laptop"}, {})
+        Path(self.tmp.name, "reason-remote.json").write_text("{broken")
+        with self.assertRaisesRegex(Refused, "cannot be read"):
+            self.guard.authorize({"to": "owner/helper@laptop"}, {})
+
     def test_reply_must_match_original_endpoints(self):
         self.ready()
         self.original(sender="owner/wrong")

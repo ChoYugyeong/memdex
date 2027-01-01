@@ -64,9 +64,31 @@ are tested against fake backends.
 
 - This protects the MCP configurations that launch this proxy. It does not replace or intercept direct
   invocations of Reason's binary, native bridge, unconfigured remote machines, or future installer changes.
-- Remote sessions and PID-only DSH profiles lack verifiable local native-chat metadata and are refused.
+- PID-only DSH profiles lack verifiable local native-chat metadata and are refused. Remote sessions were
+  refused too until 2027-01-01; see "Other machines" below.
   Use memdex's host-bound exact-chat channel for a DSH conversation instead of guessing from a profile PID.
 - Work assignment remains cooperative/self-declared: task binding is explicit metadata, not proof of human
   authorization. The guard detects absent/conflicting bindings; it cannot infer intent from a prompt.
 - Existing unbound chats must explicitly register their actual task. Historical bindings are not invented
   from titles, message topics, cwd `C:\Dev`, activity timestamps or the user's last unrelated task.
+
+## Other machines (2027-01-01)
+
+The owner works on a desktop and a laptop and wants a chat on one to ask a chat on the other. The other
+computer has its own memdex database, so its chats cannot be bound to a task from here, and the old rule
+refused every `person/session@machine` that was not this machine.
+
+- `python -m memdex.reason_guard --trust PERSON@MACHINE` adds one machine to `~/.memdex/reason-remote.json`.
+  The machine must already be on the Reason network (`reason network team`), and cannot be this one.
+  `--untrust` drops it and `--trusted` lists them. The file is read on every send, so no restart is needed.
+- A send to a trusted machine needs the exact `person/session@machine`, and exactly one session of that name
+  listed there by `who --json --all` (offline sessions count: Reason delivers when they return). The machine
+  part is required; a bare `person/session` is still treated as local.
+- The sender is still resolved to one native chat. `task_id` is optional; when given it must be the sender's
+  own open binding. A reply must have the sender and that remote session as the original message's two ends.
+- The ledger records the target as `remote:person/session@machine`, and the audit line says
+  `trusted remote machine`.
+
+What this does not do: it cannot check what the remote chat is working on, so a message can still reach a
+chat that is busy with something else. Trust is the owner's decision, which the MCP instructions tell agents
+not to make themselves; the file is not protected against an agent that ignores that. 5 tests cover it.
