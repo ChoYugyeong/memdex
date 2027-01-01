@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE INDEX IF NOT EXISTS notes_project ON notes(project, kind, created_at);
 CREATE TABLE IF NOT EXISTS messages(
     id INTEGER PRIMARY KEY, project TEXT, sender TEXT, recipient TEXT, body TEXT, created_at REAL,
-    sender_route TEXT, recipient_route TEXT, reply_to INTEGER, request_key TEXT, request_hash TEXT);
+    sender_route TEXT, recipient_route TEXT, reply_to INTEGER, request_key TEXT, request_hash TEXT,
+    uid TEXT, origin TEXT);
 CREATE TABLE IF NOT EXISTS chat_routes(
     project TEXT NOT NULL, route TEXT NOT NULL, agent TEXT NOT NULL, checkout TEXT NOT NULL,
     label TEXT NOT NULL DEFAULT '', last_seen_at REAL NOT NULL, conversation_id TEXT, task_id INTEGER,
@@ -67,12 +68,13 @@ CREATE TABLE IF NOT EXISTS tasks(
     blocker TEXT NOT NULL DEFAULT '', report_evidence TEXT NOT NULL DEFAULT '',
     verification_evidence TEXT NOT NULL DEFAULT '', reporter TEXT NOT NULL DEFAULT '',
     verifier TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at REAL NOT NULL,
-    updated_at REAL NOT NULL, reported_at REAL, verified_at REAL);
+    updated_at REAL NOT NULL, reported_at REAL, verified_at REAL, uid TEXT);
 CREATE INDEX IF NOT EXISTS tasks_project_parent ON tasks(project, parent_id, id);
 CREATE INDEX IF NOT EXISTS tasks_project_status ON tasks(project, status, updated_at);
 CREATE TABLE IF NOT EXISTS task_events(
     id INTEGER PRIMARY KEY, project TEXT NOT NULL, task_id INTEGER NOT NULL,
-    actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
+    actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+    uid TEXT);
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(project, task_id, id);
 CREATE TABLE IF NOT EXISTS aliases(alias TEXT PRIMARY KEY, canonical TEXT, updated_at REAL);
 CREATE TABLE IF NOT EXISTS claims(
@@ -102,7 +104,7 @@ MACHINE_KINDS = ("tool",)
 # Bumped whenever SCHEMA changes. Databases carry it in PRAGMA user_version, so a
 # newer memdex can refuse to write into a schema it does not understand, and an
 # older one can be upgraded instead of failing on a missing column.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # Columns that later versions added. Applied after the migrations as an idempotent top-up, because a
 # migration script that alters two columns aborts on the first "duplicate column" and never reaches the
@@ -110,7 +112,9 @@ SCHEMA_VERSION = 18
 LATE_COLUMNS = {
     "chat_routes": (("conversation_id", "TEXT"), ("task_id", "INTEGER")),
     "messages": (("sender_route", "TEXT"), ("recipient_route", "TEXT"), ("reply_to", "INTEGER"),
-                 ("request_key", "TEXT"), ("request_hash", "TEXT")),
+                 ("request_key", "TEXT"), ("request_hash", "TEXT"), ("uid", "TEXT"), ("origin", "TEXT")),
+    "tasks": (("uid", "TEXT"),),
+    "task_events": (("uid", "TEXT"),),
     "claims": (("token", "INTEGER DEFAULT 0"), ("sha", "TEXT")),
     "notes": (("uid", "TEXT"), ("updated_at", "REAL"), ("valid_from", "REAL"),
               ("valid_until", "REAL"), ("outcome", "TEXT"), ("context", "TEXT"),
@@ -205,6 +209,10 @@ MIGRATIONS: dict[int, str] = {
     # both "claude@repo" and overwrote each other's locks. The session joins the primary key, which SQLite
     # can only change by rebuilding the table; _add_claim_session does that after this marker.
     18: "SELECT 1;",
+    # v19: tasks, their events and messages get a uid, so `memdex sync` can recognise the same row on
+    # another machine; a message that came from one carries that machine in `origin`. The columns are
+    # added by LATE_COLUMNS and filled by ensure_sync_uids.
+    19: "SELECT 1;",
 }
 
 # Activation: how accessible a memory is, after ACT-R's base-level learning (Anderson & Schooler
@@ -362,6 +370,7 @@ class Store:
                 "UPDATE notes SET archived_at=COALESCE(archived_at, updated_at, created_at) "
                 "WHERE archived=1 AND archived_at IS NULL"))
         _retry(self._backfill_note_ids)
+        _retry(self.ensure_sync_uids)
         self.db.commit()
         if self.path != ":memory:" and os.name == "posix":
             # Notes/messages are plaintext. Restrict the database and SQLite sidecars even when
@@ -383,6 +392,71 @@ class Store:
             self.db.execute("UPDATE notes SET updated_at=created_at WHERE updated_at IS NULL")
         self.db.commit()
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notes_uid ON notes(uid)")
+
+    # Rows other machines must recognise. A uid is computed from what the row says, not drawn at random:
+    # two machines that started from copies of one database give the same old row the same uid, and a row
+    # written by code that does not know about uids (Studio, reviews) is filled the next time this runs.
+    SYNC_UID_TABLES = {
+        "tasks": ("created_at, created_by, title", "tasks_uid"),
+        "task_events": ("task_id, created_at, actor, action, detail", "task_events_uid"),
+        "messages": ("created_at, sender, recipient, body", "messages_uid"),
+    }
+    # How many machines can number rows without meeting: each takes one remainder of this.
+    SYNC_SLOTS = 16
+
+    def ensure_sync_uids(self) -> int:
+        """Give every task, task event and message without a uid one. Returns how many were filled."""
+        filled = 0
+        for table, (columns, index) in self.SYNC_UID_TABLES.items():
+            if not self.db.execute(f"SELECT 1 FROM {table} WHERE uid IS NULL LIMIT 1").fetchone():
+                continue
+            task_uid = {}
+            for row in self.db.execute(f"SELECT id, {columns} FROM {table} WHERE uid IS NULL ORDER BY id").fetchall():
+                parts = [repr(value) for value in tuple(row)[1:]]
+                if table == "task_events":
+                    tid = row["task_id"]
+                    if tid not in task_uid:
+                        owner = self.db.execute("SELECT uid FROM tasks WHERE id=?", (tid,)).fetchone()
+                        task_uid[tid] = owner["uid"] if owner and owner["uid"] else repr(tid)
+                    parts[0] = task_uid[tid]
+                base = hashlib.sha256(("\x1f".join([table] + parts)).encode("utf-8", "replace")).hexdigest()[:32]
+                uid, n = base, 0
+                while self.db.execute(f"SELECT 1 FROM {table} WHERE uid=?", (uid,)).fetchone():
+                    n += 1  # the same words at the same instant: the later row is the n-th of them
+                    uid = hashlib.sha256(f"{base}\x1f{n}".encode()).hexdigest()[:32]
+                self.db.execute(f"UPDATE {table} SET uid=? WHERE id=?", (uid, row["id"]))
+                filled += 1
+            self.db.commit()
+        for table, (_, index) in self.SYNC_UID_TABLES.items():
+            self.db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table}(uid) WHERE uid IS NOT NULL")
+        return filled
+
+    def sync_slot(self) -> Optional[int]:
+        """This machine's remainder for new row numbers, or None while `memdex sync` is not set up."""
+        if getattr(self, "_sync_slot_at", None) == self.db.total_changes and hasattr(self, "_sync_slot"):
+            return self._sync_slot
+        try:
+            row = self.db.execute("SELECT value FROM sync_meta WHERE key='slot'").fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        try:
+            slot = int(row[0]) if row and row[0] not in (None, "") else None
+        except (TypeError, ValueError):
+            slot = None
+        self._sync_slot = slot if slot is not None and 0 <= slot < self.SYNC_SLOTS else None
+        self._sync_slot_at = self.db.total_changes
+        return self._sync_slot
+
+    def _new_id(self, table: str) -> str:
+        """SQL for a new row's id. With a slot it is the next number above every existing one whose
+        remainder is this machine's, so two machines that have not met yet never hand out the same
+        number; without one SQLite numbers the row as before."""
+        slot = self.sync_slot()
+        if slot is None:
+            return "NULL"
+        n = self.SYNC_SLOTS
+        top = f"(SELECT COALESCE(MAX(id), 0) + 1 FROM {table})"
+        return f"({top} + ((({slot} - {top}) % {n}) + {n}) % {n})"
 
     def _migrate_schema(self) -> int:
         """Bring PRAGMA user_version up to SCHEMA_VERSION.
@@ -880,9 +954,9 @@ class Store:
         with write_transaction(self.db):
             now = time.time()
             cur = self.db.execute(
-                "INSERT INTO notes(project, kind, title, body, author, refs, created_at, updated_at, "
+                "INSERT INTO notes(id, project, kind, title, body, author, refs, created_at, updated_at, "
                 "importance, pinned, uid, valid_from, valid_until, outcome, context, steps, evidence) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                f"VALUES({self._new_id('notes')},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (project.key, kind, title.strip(), body.strip(), author, json.dumps(refs), now, now,
                  max(0, min(int(importance or 0), 5)), int(bool(pinned)), uuid.uuid4().hex,
                  valid_from, valid_until, outcome, context or None, json.dumps(steps or []), evidence or None))
@@ -1535,9 +1609,9 @@ class Store:
                                           (project.key, ancestor)).fetchone()
                     ancestor = row["parent_id"] if row else None
             cur = self.db.execute(
-                "INSERT INTO tasks(project,parent_id,title,criterion,owner,status,created_by,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,'todo',?,?,?)",
-                (project.key, parent_id, title, criterion, owner, actor, now, now))
+                "INSERT INTO tasks(id,project,parent_id,title,criterion,owner,status,created_by,created_at,"
+                f"updated_at,uid) VALUES({self._new_id('tasks')},?,?,?,?,?,'todo',?,?,?,?)",
+                (project.key, parent_id, title, criterion, owner, actor, now, now, uuid.uuid4().hex))
             task_id = int(cur.lastrowid)
             self.db.execute("INSERT INTO task_events(project,task_id,actor,action,detail,created_at) "
                             "VALUES(?,?,?,'created',?,?)",
@@ -1791,12 +1865,13 @@ class Store:
                                              body if original_body is None else original_body)
         # A caller may be recording a delivery job in the same transaction as this message.
         with nullcontext() if self.db.in_transaction else self.db:
-            cur = self.db.execute("INSERT INTO messages(project,sender,recipient,body,created_at,"
-                                  "sender_route,recipient_route,reply_to,request_key,request_hash) "
-                                  "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,sender_route,request_key) "
+            cur = self.db.execute("INSERT INTO messages(id,project,sender,recipient,body,created_at,"
+                                  "sender_route,recipient_route,reply_to,request_key,request_hash,uid) "
+                                  f"VALUES({self._new_id('messages')},?,?,?,?,?,?,?,?,?,?,?) "
+                                  "ON CONFLICT(project,sender_route,request_key) "
                                   "WHERE request_key IS NOT NULL DO NOTHING",
                                   (project.key, sender, to, body.strip(), time.time(), sender_route,
-                                   recipient_route, reply_to, request_key, request_hash))
+                                   recipient_route, reply_to, request_key, request_hash, uuid.uuid4().hex))
             if cur.rowcount:
                 return cur.lastrowid
             previous = self.db.execute("SELECT id,request_hash FROM messages WHERE project=? "
