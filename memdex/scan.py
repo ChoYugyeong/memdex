@@ -168,6 +168,11 @@ LANG_BY_EXT = {
 _ID = r"[A-Za-z_$][\w$]*"
 _ANN = r"@\w+(?:\([^)]*\))?\s*"  # Java/Kotlin/Swift annotation or attribute
 
+# Swift lists attributes among the modifiers, each followed by optional space. Written with _ANN's own
+# trailing \s* the space had two owners and a line of attributes that is not a declaration took 2^n
+# steps: a 76-byte .swift file held every brief for 24 seconds.
+_ATTR = r"@\w+(?!\w)(?:\([^)]*\))?"
+
 # C and C++ share one scanner; control-flow keywords are excluded so that
 # `if (...)`, `while (...)`, `for (...)` are never mistaken for definitions.
 _C_CONTROL = (
@@ -244,10 +249,10 @@ PATTERNS: dict[str, list[tuple[str, str]]] = {
          rf"[\w<>\[\],.?]+\s+({_ID})\s*\{{\s*(?:get|set|init)\b", "prop"),
     ],
     "swift": [
-        (rf"^\s*(?:(?:public|private|fileprivate|internal|open|final|static|class|indirect|{_ANN})\s*)*"
+        (rf"^\s*(?:(?:public|private|fileprivate|internal|open|final|static|class|indirect|{_ATTR})\s*)*"
          rf"(?:class|struct|enum|protocol|extension|actor)\s+({_ID})", "class"),
         (rf"^\s*(?:(?:public|private|fileprivate|internal|open|static|class|mutating|nonmutating|override|"
-         rf"final|required|convenience|dynamic|{_ANN})\s*)*func\s+(?:<[^>]*>\s*)?({_ID})\s*[<(]", "fn"),
+         rf"final|required|convenience|dynamic|{_ATTR})\s*)*func\s+(?:<[^>]*>\s*)?({_ID})\s*[<(]", "fn"),
         (rf"^\s*(?:(?:public|private|fileprivate|internal|required|convenience|override)\s+)*(init|deinit)\??\s*\(", "fn"),
         (rf"^\s*(?:(?:public|private|fileprivate|internal|static|class|lazy|weak|unowned|override)\s+)+"
          rf"(?:let|var)\s+({_ID})", "prop"),

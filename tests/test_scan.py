@@ -207,6 +207,20 @@ class JvmFamilyTests(unittest.TestCase):
         })
         self.assertNotIn("if", names(ol))
 
+    def test_swift_attributes_are_read_and_a_line_of_them_costs_no_time(self):
+        src = ("@MainActor @objc public final class Foo {\n"
+               "    @discardableResult @inlinable public func bar<T>(x: T) {}\n"
+               "    @available(iOS 15, *) func baz() {}\n"
+               "}\n")
+        self.assertEqual(kinds(outline("Foo.swift", src)), {"Foo": "class", "bar": "fn", "baz": "fn"})
+        # The space after an attribute had two owners in the pattern, so a line of attributes that is not a
+        # declaration took 2^n steps: 25 of them (76 bytes) held a brief for 24 seconds.
+        import time
+        started = time.monotonic()
+        for line in ("@a " * 40 + "!", "@apublic" * 40 + "!", "@a(x) " * 40 + "let"):
+            self.assertEqual(outline("View.swift", line + "\n").symbols, [])
+        self.assertLess(time.monotonic() - started, 5)
+
     def test_swift(self):
         src = (
             "// Swift entry\n"
