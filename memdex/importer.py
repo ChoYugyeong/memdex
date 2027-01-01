@@ -49,7 +49,9 @@ def refs_in(body: str, project: Project) -> list:
     """The files a section mentions that actually exist in this checkout."""
     found: list = []
     for match in PATH_RE.finditer(body):
-        rel = match.group(1).replace("\\", "/").lstrip("./")
+        rel = match.group(1).replace("\\", "/")
+        while rel.startswith("./"):  # not lstrip("./"): that also eats the dot of .github and .editorconfig
+            rel = rel[2:]
         if rel in found:
             continue
         if os.path.isfile(os.path.join(project.root, rel)):

@@ -116,3 +116,14 @@ class ImportTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DotFolderRefTests(Base):
+    def test_a_file_in_a_dot_folder_is_still_a_ref(self):
+        # lstrip("./") strips characters, not a prefix: .github/ci.yml became github/ci.yml, which does
+        # not exist, so the note lost the link that flags it when that file changes.
+        os.makedirs(os.path.join(self.root, ".github"))
+        Path(self.root, ".github", "ci.yml").write_text("on: push\n", encoding="utf-8")
+        refs = importer.refs_in("see `.github/ci.yml`, `./src/store.py` and `src/store.py`", self.project)
+        self.assertEqual(refs, [".github/ci.yml", "src/store.py"])
+
