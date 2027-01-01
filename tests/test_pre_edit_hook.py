@@ -132,6 +132,19 @@ class InstallClaudeTests(Base):
         self.assertEqual(entries[0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell")
         self.assertIn("hook pre-edit", entries[0]["hooks"][0]["command"])
 
+    def test_install_reads_a_settings_file_saved_with_a_bom_or_with_odd_hook_entries(self):
+        # Notepad and PowerShell 5.1 save UTF-8 with a BOM: the file was refused as "not readable JSON".
+        # A hook list holding something other than objects raised AttributeError instead of being left alone.
+        self.settings().parent.mkdir(parents=True)
+        existing = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": ["echo hi", None]}]}, "model": "opus"}
+        self.settings().write_text(json.dumps(existing), encoding="utf-8-sig")
+        code, out = self.cli("hook", "install", "--claude", "--project")
+        self.assertEqual(code, 0, out)
+        data = self.read()
+        self.assertEqual(data["model"], "opus")
+        self.assertEqual(data["hooks"]["PreToolUse"][0], {"matcher": "Bash", "hooks": ["echo hi", None]})
+        self.assertIn("hook pre-edit", data["hooks"]["PreToolUse"][1]["hooks"][0]["command"])
+
     def test_install_preserves_existing_hooks_and_backs_up(self):
         self.settings().parent.mkdir(parents=True)
         existing = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "other"}]}]},

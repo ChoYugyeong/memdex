@@ -1100,7 +1100,7 @@ def hook_install_claude(session, args) -> int:
     settings = {}
     if os.path.exists(target):
         try:
-            with open(target, "r", encoding="utf-8") as f:
+            with open(target, "r", encoding="utf-8-sig") as f:  # Notepad and PowerShell 5.1 write a BOM
                 settings = json.load(f) or {}
         except (json.JSONDecodeError, OSError) as e:
             print(f"{target} is not readable JSON ({e}); not touching it")
@@ -1123,7 +1123,8 @@ def hook_install_claude(session, args) -> int:
             print(f"{target}: hooks.{event} is not a list; not touching it")
             return 1
         mine = [entry for entry in entries if isinstance(entry, dict) and any(
-            marker in str((hook or {}).get("command", "")) for hook in (entry.get("hooks") or []))]
+            marker in str(hook.get("command", "")) for hook in (entry.get("hooks") or [])
+            if isinstance(hook, dict))]
         if mine:
             # An install from before the shell tools were checked: widen its matcher, keep its command.
             for entry in mine:
