@@ -687,8 +687,10 @@ def run_claude(exe: str, agent: str = "", remove: bool = False, scope: str = "us
     if dry_run:
         return (True, f"would run: claude {shown}")
     try:
+        # claude prints UTF-8 ("✔ Added ..."); read with the console's codec (cp949 here) the reader thread
+        # died with a traceback and the output, the diagnostics on failure, was lost.
         proc = subprocess.run(_launchable(argv), cwd=root or None, capture_output=True, text=True,
-                              timeout=60)
+                              encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         return (False, f"could not run claude ({e}) — run it yourself: claude {shown}")
     output = ((proc.stdout or "") + (proc.stderr or "")).strip()

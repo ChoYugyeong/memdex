@@ -508,6 +508,25 @@ class ClaudeCliTests(Base):
             time.sleep(0.02)
         return ""
 
+    def test_what_claude_printed_in_utf8_is_reported_whatever_the_console_codec(self):
+        # Read with the locale's codec (cp949 on a Korean Windows) the "✔" killed the reader thread: a
+        # traceback on the terminal, and the failure's diagnostics replaced by "no output".
+        d = os.path.join(self.tmp, "bin8")
+        os.makedirs(d)
+        said = os.path.join(d, "said.py")
+        Path(said).write_text("import sys\nsys.stdout.buffer.write('\\u2714 not added: already exists'.encode('utf-8'))\n"
+                              "sys.exit(1)\n", encoding="utf-8")
+        if os.name == "nt":
+            path = os.path.join(d, "claude.cmd")
+            Path(path).write_text(f'@echo off\r\n"{sys.executable}" "{said}"\r\nexit /b 1\r\n', encoding="utf-8")
+        else:
+            path = os.path.join(d, "claude")
+            Path(path).write_text(f'#!/bin/sh\n"{sys.executable}" "{said}"\nexit 1\n', encoding="utf-8")
+            os.chmod(path, 0o755)
+        ok, message = connect.run_claude(path, "qa")
+        self.assertFalse(ok)
+        self.assertIn("not added: already exists", message)
+
     def test_the_command_matches_the_documented_line(self):
         argv = connect.claude_command("/usr/bin/claude", "qa")
         self.assertEqual(argv[:5], ["/usr/bin/claude", "mcp", "add", "memdex", "--scope"])
